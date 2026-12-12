@@ -1,4 +1,4 @@
-"""Prepare one shared, versioned TinyStories cache for all optimizer runs."""
+"""Prepare a versioned TinyStories cache for training."""
 import argparse, hashlib, json, os
 from pathlib import Path
 import numpy as np

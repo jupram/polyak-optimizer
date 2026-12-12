@@ -1,10 +1,34 @@
 import unittest
 import torch
 from radial_polyak import RadialPolyak
+from train import parse_args
 
 class TestRadial(unittest.TestCase):
+    def test_defaults(self):
+        args = parse_args([])
+        self.assertEqual((args.alpha, args.beta, args.out), (.1, 4., 'runs/radial4'))
+        self.assertEqual(parse_args(['--beta', '2']).beta, 2.)
+        p = torch.nn.Parameter(torch.tensor([1., 0.]))
+        p.grad = torch.tensor([1., 1.])
+        opt = RadialPolyak([p])
+        opt.step(torch.tensor(1.))
+        # Direction (4, 1) gives a step size of 0.1 / 5.
+        torch.testing.assert_close(p, torch.tensor([.92, -.02]))
+        self.assertFalse(opt.state)
+
+    def test_global_cancellation_and_missing_gradient(self):
+        a,b,c = [torch.nn.Parameter(torch.ones(2)) for _ in range(3)]
+        a.grad = torch.ones(2)
+        b.grad = -a.grad
+        opt = RadialPolyak([a,b,c],beta=4)
+        stats = opt.step(torch.tensor(2.))
+        self.assertEqual(float(stats['radial_fraction']),0.)
+        torch.testing.assert_close(a,torch.full((2,),.95))
+        torch.testing.assert_close(b,torch.full((2,),1.05))
+        torch.testing.assert_close(c,torch.ones(2))
+
     def test_matches_flat_reference(self):
-        for beta in (.5,1.,2.,8.):
+        for beta in (.5,1.,2.,4.,8.):
             for cap in (.03,100.):
                 p=torch.nn.Parameter(torch.tensor([1.,2.])); q=torch.nn.Parameter(torch.tensor([-3.,4.,.5]))
                 p.grad=torch.tensor([.3,-.7]); q.grad=torch.tensor([1.,.2,-.1])
