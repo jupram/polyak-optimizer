@@ -1,4 +1,4 @@
-"""Train a TinyStories language model with global Radial Polyak."""
+"""Train a TinyStories language model with a global Polyak step size."""
 import argparse, json, math, os, time, hashlib
 from pathlib import Path
 from contextlib import nullcontext
@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 from model import LM
-from radial_polyak import DEFAULT_BETA, RadialPolyak
+from polyak import Polyak
 
 
 def atomic_json(path,obj):
@@ -16,7 +16,7 @@ def atomic_json(path,obj):
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     p.add_argument('--data', default='data/tinystories')
-    p.add_argument('--out', help='run directory (defaults to runs/radial followed by beta)')
+    p.add_argument('--out', default='runs/polyak', help='run directory')
     p.add_argument('--device', default='cuda')
     p.add_argument('--precision', choices=['bf16', 'fp32'], default='bf16')
     sizes = dict(steps=50000, context=256, width=320, heads=5, layers=6, batch=32,
@@ -25,7 +25,6 @@ def parse_args(argv=None):
         p.add_argument('--' + name.replace('_', '-'), type=int, default=default)
     p.add_argument('--seed', type=int, default=22)
     p.add_argument('--alpha', type=float, default=0.1, help='fixed Polyak step fraction')
-    p.add_argument('--beta', type=float, default=DEFAULT_BETA, help='radial gradient multiplier')
     p.add_argument('--max-lr', type=float, default=0.3, help='maximum learning rate')
     p.add_argument('--loss-floor', type=float, default=0.)
     p.add_argument('--resume', action='store_true')
@@ -33,8 +32,6 @@ def parse_args(argv=None):
     a = p.parse_args(argv)
     if any(getattr(a, name) <= 0 for name in sizes) or a.width % a.heads:
         p.error('invalid dimensions or intervals')
-    if a.out is None:
-        a.out = f'runs/radial{a.beta:g}'
     return a
 
 
@@ -66,9 +63,9 @@ def main():
     def amp(): return torch.autocast(device_type=device.type,dtype=torch.bfloat16) if a.precision=='bf16' else nullcontext()
     model=LM(meta['vocab'],a.context,a.width,a.heads,a.layers).to(device)
     ps=list(model.parameters())
-    opt = RadialPolyak(ps, alpha=a.alpha, beta=a.beta, max_lr=a.max_lr, loss_floor=a.loss_floor)
+    opt = Polyak(ps, alpha=a.alpha, max_lr=a.max_lr, loss_floor=a.loss_floor)
     cfg={k:v for k,v in vars(a).items() if k not in ('steps','resume','out','data','save_every','log_every')}
-    cfg['optimizer'] = 'radial'
+    cfg['optimizer'] = 'polyak'
     cfg['data_manifest_sha256']=hashlib.sha256(manifest).hexdigest()
     cfg['params']=sum(x.numel() for x in ps)
     cfg['torch_version']=str(torch.__version__)
@@ -77,10 +74,7 @@ def main():
         if not ck.exists(): raise SystemExit('No checkpoint to resume')
         # Only load local, trusted checkpoints.
         state=torch.load(ck,map_location='cpu',weights_only=False)
-        # Older checkpoints also recorded options unrelated to this optimizer.
-        # The stateless optimizer must match exactly, including parameter order.
-        if (any(state['config'].get(k) != v for k, v in cfg.items())
-                or state['optimizer'] != opt.state_dict()):
+        if state['config'] != cfg or state['optimizer'] != opt.state_dict():
             raise ValueError('Checkpoint configuration, data or optimizer mismatch')
         model.load_state_dict(state['model'])
         start, history, elapsed = state['step'], state['history'], state['elapsed']
@@ -121,13 +115,13 @@ def main():
             loss.backward()
             total += loss.detach().float()
         d = opt.step(total)
-        stats.append(torch.stack([total, d['lr'], d['radial_fraction'], d['capped'], d['radial_dot']]))
+        stats.append(torch.stack([total, d['lr'], d['capped']]))
         log=step%a.log_every==0; ev=step%a.eval_every==0 or step==a.steps; sv=step%a.save_every==0 or ev
         if log or ev or sv:
             sync(); dt=time.perf_counter()-tick; elapsed+=dt
             vals=torch.stack(stats); means=vals.mean(0).tolist(); med=float(vals[:,1].median()); count=len(stats); stats.clear()
             extra=dict(train_ce=means[0],lr_mean=means[1],lr_median=med,tokens_per_second=count*a.batch*a.context*a.accum/max(dt,1e-9))
-            extra.update(radial_fraction=means[2], cap_fraction=means[3], radial_dot=means[4])
+            extra['cap_fraction'] = means[2]
             if log: print(json.dumps(dict(step=step,**extra)),flush=True)
             if ev: record(step,extra)
             if sv: save(step)

@@ -1,17 +1,15 @@
-# Global Radial Polyak
+# Global Polyak
 
-Train a TinyStories language model with one global Radial Polyak update. The defaults are **beta 4**, fixed alpha 0.1, a maximum learning rate of 0.3 and a loss floor of 0.
+Train a TinyStories language model with one global Polyak step size. The defaults are a fixed alpha of 0.1, a maximum learning rate of 0.3 and a loss floor of 0.
 
 ## Update
 
-Project the averaged minibatch gradient `g` onto the vector `w` of all active parameters, including biases and LayerNorm weights. Tied weights count once. The radial multiplier `beta` stays fixed. Setting it to 1 gives ordinary Polyak.
+Compute the squared norm of the averaged minibatch gradient `g` across all parameters with gradients. Tied weights count once. Every parameter uses the same step size.
 
 ```
-g_parallel = dot(w,g) / max(dot(w,w), eps) * w
-d = g + (beta - 1) * g_parallel
 gap = max(loss - loss_floor, 0)
-eta = min(max_lr, alpha * gap / max(dot(g,d), eps))
-w -= eta * d
+eta = min(max_lr, alpha * gap / max(dot(g,g), eps))
+w -= eta * g
 ```
 
 The optimizer keeps no per-parameter state. Each step uses the averaged loss and gradients from the training batch.
@@ -42,13 +40,13 @@ Uses https://huggingface.co/datasets/roneneldan/TinyStories, resolves the datase
 
 The default model has six pre-LN Transformer blocks, width 320, five attention heads, learned positions, tied embeddings and a 256-token context. Each update uses 32 windows sampled with replacement. At 50,000 updates this amounts to 409.6M training tokens. Parameters and gradients use FP32 with BF16 autocast for the forward pass.
 
-Start a 50,000-step run with the defaults. Checkpoints and metrics go to `runs/radial4`.
+Start a 50,000-step run with the defaults. Checkpoints and metrics go to `runs/polyak`.
 
 ```powershell
 .\.venv\Scripts\python.exe train.py
 ```
 
-Use `--beta` or `--alpha` to override the fixed values, and `--out` to choose a separate run directory. For a quick CPU check, run
+Use `--alpha`, `--max-lr` or `--loss-floor` to change the step size calculation, and `--out` to choose a separate run directory. For a quick CPU check, run
 
 ```powershell
 .\.venv\Scripts\python.exe train.py --device cpu --precision fp32 --layers 2 --heads 2 --width 32 --context 32 --batch 4 --steps 10 --eval-batches 2 --out runs/smoke
