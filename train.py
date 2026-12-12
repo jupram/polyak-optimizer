@@ -1,4 +1,4 @@
-"""Train a TinyStories language model with a global Polyak step size."""
+"""Train a TinyStories language model with fractional Relative Polyak."""
 import argparse, json, math, os, time, hashlib
 from pathlib import Path
 from contextlib import nullcontext
@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 from model import LM
-from polyak import Polyak, RelativePolyak
+from polyak import RelativePolyak
 
 
 def atomic_json(path,obj):
@@ -16,7 +16,7 @@ def atomic_json(path,obj):
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     p.add_argument('--data', default='data/tinystories')
-    p.add_argument('--out', help='run directory (defaults to a separate path per optimizer)')
+    p.add_argument('--out', default='runs/relative-polyak', help='run directory')
     p.add_argument('--device', default='cuda')
     p.add_argument('--precision', choices=['bf16', 'fp32'], default='bf16')
     sizes = dict(steps=50000, context=256, width=320, heads=5, layers=6, batch=32,
@@ -24,57 +24,11 @@ def parse_args(argv=None):
     for name, default in sizes.items():
         p.add_argument('--' + name.replace('_', '-'), type=int, default=default)
     p.add_argument('--seed', type=int, default=22)
-    p.add_argument('--alpha', type=float, default=0.1, help='initial Polyak step fraction')
-    p.add_argument('--alpha-tau', type=float, metavar='STEPS',
-                   help='halve alpha after STEPS with inverse quadratic decay')
-    direction = p.add_mutually_exclusive_group()
-    direction.add_argument('--sinkgd-iters', type=int, default=0,
-                           help='row and column normalization rounds per step')
-    direction.add_argument('--relative-eps', type=float, metavar='EPS',
-                           help='use Relative Polyak with the specified weight floor term')
-    p.add_argument('--relative-power', type=float, metavar='P',
-                   help='use direction (w**2 + EPS)**(P/2) * g (EPS defaults to 1e-6)')
-    p.add_argument('--relative-tau', type=float, metavar='STEPS',
-                   help='halve the starting power after STEPS with inverse quadratic decay (initial P defaults to 0.5)')
-    p.add_argument('--max-lr', type=float, help='maximum multiplier (uncapped for Relative Polyak, 0.3 otherwise)')
-    p.add_argument('--loss-floor', type=float, default=0.)
     p.add_argument('--resume', action='store_true')
     p.add_argument('--tf32', action='store_true', help='allow TF32 FP32 matmuls')
     a = p.parse_args(argv)
-    default_out = a.out is None
-    if a.alpha_tau is not None and (not math.isfinite(a.alpha_tau) or a.alpha_tau <= 0):
-        p.error('--alpha-tau must be finite and positive')
     if any(getattr(a, name) <= 0 for name in sizes) or a.width % a.heads:
         p.error('invalid dimensions or intervals')
-    if a.sinkgd_iters < 0:
-        p.error('--sinkgd-iters must be nonnegative')
-    if a.relative_tau is not None:
-        if not math.isfinite(a.relative_tau) or a.relative_tau <= 0:
-            p.error('--relative-tau must be finite and positive')
-        if a.relative_power is None:
-            a.relative_power = 0.5
-    if a.relative_power is not None:
-        if a.sinkgd_iters:
-            p.error('--relative-power cannot be combined with SinkGD')
-        if not math.isfinite(a.relative_power) or a.relative_power < 0:
-            p.error('--relative-power must be finite and nonnegative')
-        if a.relative_eps is None:
-            a.relative_eps = 1e-6
-    if a.relative_eps is not None:
-        if a.relative_power is None:
-            a.relative_power = 2.0
-        if not math.isfinite(a.relative_eps) or a.relative_eps <= 0:
-            p.error('--relative-eps must be finite and positive')
-        if a.out is None:
-            a.out = 'runs/relative' if a.relative_power == 2.0 else f'runs/relative-p{a.relative_power:g}'
-            if a.relative_tau is not None:
-                a.out += f'-tau{a.relative_tau:g}'
-    elif a.max_lr is None:
-        a.max_lr = 0.3
-    if a.out is None:
-        a.out = f'runs/sinkgd-{a.sinkgd_iters}' if a.sinkgd_iters else 'runs/polyak'
-    if default_out and a.alpha_tau is not None:
-        a.out += f'-alpha-tau{a.alpha_tau:g}'
     return a
 
 
@@ -106,24 +60,10 @@ def main():
     def amp(): return torch.autocast(device_type=device.type,dtype=torch.bfloat16) if a.precision=='bf16' else nullcontext()
     model=LM(meta['vocab'],a.context,a.width,a.heads,a.layers).to(device)
     ps=list(model.parameters())
-    options = dict(alpha=a.alpha, alpha_tau=a.alpha_tau, max_lr=a.max_lr, loss_floor=a.loss_floor)
-    if a.relative_eps is not None:
-        opt = RelativePolyak(ps, eps=a.relative_eps, power=a.relative_power,
-                             tau=a.relative_tau, **options)
-    else:
-        opt = Polyak(ps, sinkgd_iters=a.sinkgd_iters, **options)
+    opt = RelativePolyak(ps)
     cfg={k:v for k,v in vars(a).items() if k not in ('steps','resume','out','data','save_every','log_every')}
-    cfg['optimizer'] = 'relative_polyak' if a.relative_eps is not None else 'polyak'
-    if a.relative_eps is None:
-        del cfg['relative_eps']
-    if a.relative_power in (None, 2.0):
-        del cfg['relative_power']  # Preserve existing checkpoints for the original metric.
-    if a.relative_tau is None:
-        del cfg['relative_tau']
-    if a.alpha_tau is None:
-        del cfg['alpha_tau']
-    if not a.sinkgd_iters:
-        del cfg['sinkgd_iters']  # Keep the original plain Polyak checkpoint format.
+    cfg.update(optimizer='relative_polyak', alpha=opt.ALPHA,
+               relative_power=opt.POWER, relative_eps=opt.EPS)
     cfg['data_manifest_sha256']=hashlib.sha256(manifest).hexdigest()
     cfg['params']=sum(x.numel() for x in ps)
     cfg['torch_version']=str(torch.__version__)
@@ -172,18 +112,13 @@ def main():
                 loss = F.cross_entropy(model(x).flatten(0, 1), y.flatten()) / a.accum
             loss.backward()
             total += loss.detach().float()
-        d = opt.step(total, completed_steps=step - 1)
-        stats.append(torch.stack([total, d['lr'], d['capped']]))
+        step_stats = opt.step(total)
+        stats.append(torch.stack([total, step_stats['lr']]))
         log=step%a.log_every==0; ev=step%a.eval_every==0 or step==a.steps; sv=step%a.save_every==0 or ev
         if log or ev or sv:
             sync(); dt=time.perf_counter()-tick; elapsed+=dt
             vals=torch.stack(stats); means=vals.mean(0).tolist(); med=float(vals[:,1].median()); count=len(stats); stats.clear()
             extra=dict(train_ce=means[0],lr_mean=means[1],lr_median=med,tokens_per_second=count*a.batch*a.context*a.accum/max(dt,1e-9))
-            extra['cap_fraction'] = means[2]
-            if 'power' in d:
-                extra['power'] = d['power']
-            if 'alpha' in d:
-                extra['alpha'] = d['alpha']
             if log: print(json.dumps(dict(step=step,**extra)),flush=True)
             if ev: record(step,extra)
             if sv: save(step)
