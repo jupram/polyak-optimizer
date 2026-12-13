@@ -49,9 +49,12 @@ def parse_args(argv=None):
     for name, default in sizes.items():
         p.add_argument("--" + name.replace("_", "-"), type=int, default=default)
     p.add_argument("--seed", type=int, default=22)
+    p.add_argument("--seconds", type=float, help="Also stop at this cumulative training time")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--tf32", action="store_true", help="allow TF32 FP32 matmuls")
     a = p.parse_args(argv)
+    if a.seconds is not None and (not math.isfinite(a.seconds) or a.seconds <= 0):
+        p.error("seconds must be finite and positive")
     if not math.isfinite(a.alpha) or a.alpha <= 0 or not math.isfinite(a.rho) or a.rho < 0:
         p.error("alpha must be positive, rho nonnegative and both finite")
     if any(getattr(a, name) <= 0 for name in sizes) or a.width % a.heads:
@@ -117,7 +120,18 @@ def main():
     cfg = {
         k: v
         for k, v in vars(a).items()
-        if k not in ("steps", "resume", "out", "data", "save_every", "log_every", "alpha", "rho")
+        if k
+        not in (
+            "steps",
+            "seconds",
+            "resume",
+            "out",
+            "data",
+            "save_every",
+            "log_every",
+            "alpha",
+            "rho",
+        )
     }
     opt = ActivationPolyak(model, alpha=a.alpha, rho=a.rho)
     cfg.update(optimizer="activation-fractional", **opt.defaults)
@@ -143,6 +157,9 @@ def main():
             torch.cuda.set_rng_state_all(state["cuda_rng"])
         if a.steps <= start:
             raise SystemExit("Requested steps must exceed checkpoint step")
+        if a.seconds is not None and elapsed >= a.seconds:
+            raise SystemExit("Checkpoint already reached the training time limit")
+        del state
     elif ck.exists() or (out / "metrics.json").exists():
         raise SystemExit("Run directory already exists; use --resume or a new --out")
 
@@ -208,11 +225,14 @@ def main():
 
     if start == 0:
         record(0, {})
-        save(0)
+        if a.seconds is None:
+            save(0)
     print("config", json.dumps(cfg), flush=True)
 
     stats = []
     sync()
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
     tick = time.perf_counter()
     for step in range(start + 1, a.steps + 1):
         opt.zero_grad(set_to_none=True)
@@ -225,9 +245,14 @@ def main():
             total += loss.detach().float()
         step_stats = opt.step(total)
         stats.append(torch.stack([total, step_stats["lr"]]))
-        log = step % a.log_every == 0
-        ev = step % a.eval_every == 0 or step == a.steps
-        sv = step % a.save_every == 0 or ev
+        done = step == a.steps
+        if a.seconds is not None:
+            # Count completed updates, excluding validation and checkpoint I/O.
+            sync()
+            done = done or elapsed + (time.perf_counter() - tick) >= a.seconds
+        log = step % a.log_every == 0 or (a.seconds is not None and step == start + 1)
+        ev = step % a.eval_every == 0 or done
+        sv = step % a.save_every == 0 or done or (a.seconds is None and ev)
         if log or ev or sv:
             sync()
             dt = time.perf_counter() - tick
@@ -243,16 +268,23 @@ def main():
                 "lr_median": med,
                 "tokens_per_second": count * a.batch * a.context * a.accum / max(dt, 1e-9),
             }
+            if device.type == "cuda":
+                extra.update(
+                    peak_allocated_bytes=torch.cuda.max_memory_allocated(device),
+                    peak_reserved_bytes=torch.cuda.max_memory_reserved(device),
+                )
             if log:
-                print(json.dumps(dict(step=step, **extra)), flush=True)
+                print(json.dumps(dict(step=step, train_seconds=elapsed, **extra)), flush=True)
             if ev:
                 record(step, extra)
             if sv:
                 save(step)
+            if done:
+                break
             sync()
             tick = time.perf_counter()
     opt.close()
-    print("Completed", a.steps, "steps", flush=True)
+    print("Completed", step, "steps", flush=True)
 
 
 if __name__ == "__main__":

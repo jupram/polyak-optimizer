@@ -104,6 +104,15 @@ class TestTraining(unittest.TestCase):
                 return torch.load(root / name / "latest.pt", map_location="cpu", weights_only=True)
 
             continuous = run("full", 4)
+            timed = run("timed", 4, "--seconds", "1e-9")
+            self.assertEqual(timed["step"], 1)
+            self.assertEqual(timed["history"][-1]["step"], timed["step"])
+            with self.assertRaisesRegex(SystemExit, "time limit"):
+                run("timed", 4, "--resume", "--seconds", "1e-9")
+            continued = run("timed", 4, "--resume")
+            self.assertEqual(
+                continuous["history"][-1]["val_ce"], continued["history"][-1]["val_ce"]
+            )
             run("split", 2)
             with self.assertRaisesRegex(ValueError, "mismatch"):
                 run("split", 4, "--resume", "--rho", "0.3")
