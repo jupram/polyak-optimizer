@@ -1,82 +1,99 @@
-# Fractional Relative Polyak
+# Fractional Activation Polyak
 
-Train a TinyStories language model with fixed `alpha = 0.20`, `p = 0.5` and `eps = 1e-6`. The optimizer stores no per-parameter history.
+Two equally sized weight changes can move a layer's output by very different amounts. The current minibatch shows which input features are large. This optimizer uses those measurements to scale gradient columns, then takes one global Polyak step. It keeps no gradient history between updates.
 
-## Update
+Read the [paper](output/pdf/fractional-relative-polyak.pdf) for the derivation, a worked example, limitations and plots. The [LaTeX source](output/pdf/fractional-relative-polyak.tex) contains the figures and references.
 
-For each minibatch, let `L` be the mean cross-entropy and `g` its gradient. The direction scales each gradient by the fourth root of the squared weight plus epsilon. One global multiplier sets the size of the update.
+## From a loss target to an update
 
+1. Let `L` be mean batch cross-entropy and `g` its gradient over all distinct parameters. Ask for a step `s` with `dot(g, s) = -alpha * L`. This is a target under a first-order approximation with a zero reference loss. The true loss can rise.
+2. At a linear layer, freeze the inputs `X` and consider `delta_Y = X @ delta_W.T`. Flatten batch and sequence dimensions into rows. The squared output change averaged over rows depends on `X.T @ X / len(X)`.
+3. Drop the cross terms and soften each diagonal cost with a power. A column driven by larger activations costs more to change. The exponent is a design choice. `rho=0` gives ordinary Polyak and `rho=2` gives the damped diagonal output-change cost.
+4. Minimize the weighted sum of squared changes subject to the loss target. The direction divides each gradient by its cost. The global multiplier enforces the target.
+
+```text
+q[j]    = mean(X[:, j] ** 2)
+cost[j] = (q[j] + 0.001) ** (rho / 2)
+D[:, j] = G[:, j] / cost[j]
+S       = sum((G * D).sum() for all parameter tensors)
+eta     = alpha * L / S
+W       = W - eta * D
 ```
-d = (w**2 + 1e-6)**0.25 * g
-eta = 0.20 * L / dot(g, d)
-w -= eta * d
-```
 
-The dot product covers all parameters with gradients, including biases and LayerNorm scales. Tied weights count once. Epsilon lets zero weights move. A zero dot product skips the update.
+The winning TinyStories settings were **alpha = 0.25 and rho = 0.4**. This divides by the fifth root of the damped mean square. They are the current defaults. A new dataset, batch size or model may need different values.
 
-When the dot product is positive, the linear approximation predicts a 20% decrease in the minibatch loss. The actual loss can increase.
+Biases, LayerNorm parameters and standalone embeddings use `D = G`. The tied embedding and output projection use the combined gradient once and use projection inputs for scaling. A zero dot product skips the update. Tiny positive values can produce large steps.
 
 ```python
-import torch
-from polyak import RelativePolyak
+from torch.nn import functional as F
+from polyak import ActivationPolyak
 
-optimizer = RelativePolyak(model.parameters())
-optimizer.zero_grad(set_to_none=True)
-loss = torch.nn.functional.cross_entropy(model(inputs).flatten(0, 1), targets.flatten())
+optimizer = ActivationPolyak(model, alpha=0.25, rho=0.4)
+optimizer.zero_grad()  # Clear old input statistics before the forward pass.
+loss = F.cross_entropy(model(inputs).flatten(0, 1), targets.flatten())
 loss.backward()
 optimizer.step(loss)
+# Call optimizer.close() when finished to detach the hooks.
 ```
 
-## Windows / RTX 5090 setup
+Use dense FP32 parameters and gradients on one device. The hooks pool statistics across calls to linear layers within one step. For equal-size microbatches, average the losses and the gradients over the same microbatches.
 
-Use Python 3.11 or 3.12, a recent NVIDIA driver and a PyTorch CUDA build supporting Blackwell (`sm_120`). Example PowerShell commands (run from the repository directory):
+## TinyStories results
+
+One RTX 5090, seed 22, 480 training seconds per run. Lower cross-entropy is better. Accuracy is top-1 token accuracy. All scores in this table use the 4,885,612 next-token targets in the full validation stream.
+
+| Optimizer | Updates | Loss at 480 s | Loss at 38,237 updates | Accuracy at 480 s | History |
+|---|---:|---:|---:|---:|---:|
+| Plain SGD | 60,548 | 1.78003 | 1.87934 | 56.63% | 0 MiB |
+| AdamW | 59,960 | 1.63732 | 1.68787 | **59.11%** | 67.07 MiB |
+| Fractional activation Polyak | 54,532 | **1.63595** | **1.68322** | 58.90% | 0 MiB |
+
+The selected run is Pareto optimal **among the measured settings for validation loss and persistent optimizer tensor bytes**. It stored as little history as SGD and had the lowest observed loss. AdamW trained faster and led on accuracy. The fractional method uses a temporary FP32 direction (33.54 MiB) and current input statistics (53.75 KiB). Peak GPU memory was not measured.
+
+All four settings with `alpha=0.25` ranked first through fourth by endpoint loss. We selected the winner on the same split used to report the scores. The 0.00137 loss gap to AdamW is small, with one seed and 20 settings against a single configuration per baseline. Independent seeds, equal tuning budgets and a held-out test are needed to establish an advantage.
+
+- [Ranked grid](results/sweep.csv) includes all 20 settings, step and token counts, perplexity, accuracy and equal-token losses.
+- [Full validation scores](results/comparison.csv) include the 313,237,504-token comparison and eight-minute endpoints.
+- [Validation curves](results/curves.csv) use fixed random windows of 262,144 targets in total. The paper plots the minute checkpoints and omits the initial and equal-step samples.
+- [Feature scales](results/input_scales.csv) measure the selected model in FP32 on the first 32 validation windows. The cost ratios use the 90th and 10th percentiles of damped input RMS per layer.
+
+## Reproduce the experiment
+
+On Windows with Python 3.12 and a suitable NVIDIA driver, run these commands from the repository root. The recorded runs used PyTorch 2.11.0+cu128.
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cu128
+.\.venv\Scripts\python.exe -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0), torch.cuda.get_arch_list()); print(torch.ones(4,device='cuda').sum())"
+.\.venv\Scripts\python.exe prepare.py --revision f54c09fd23315a6f9c86f9dc80f725de7d8f9c64
 ```
 
-If needed, select a newer compatible CUDA wheel at https://pytorch.org/get-started/locally/. No separate CUDA toolkit is required for the standard PyTorch wheel.
-
-## Prepare data once
+The [TinyStories dataset](https://huggingface.co/datasets/roneneldan/TinyStories) is cached as separate uint16 training and validation streams. The byte-level BPE vocabulary has 4,096 tokens. Story boundaries use EOS. Compare the cache to the [experiment manifest](results/manifest.json) and reuse the same files for all runs.
 
 ```powershell
-.\.venv\Scripts\python.exe prepare.py
+.\.venv\Scripts\python.exe benchmark.py --out runs/comparison
+.\.venv\Scripts\python.exe sweep.py --out runs/grid --reuse runs/comparison/activation-fractional
+.\.venv\Scripts\python.exe report.py --sweep runs/grid --baselines runs/comparison --out runs/report --rescore
 ```
 
-Uses https://huggingface.co/datasets/roneneldan/TinyStories, resolves the dataset revision to an immutable commit, learns a 4096-token byte-level BPE tokenizer from training stories only, and writes separate training and official validation token streams as memory-mapped uint16 files. Stories are separated by EOS; windows can span story boundaries. The cache manifest includes revision, counts and SHA256 hashes. Reuse exactly the same cache for every run. Download and preprocessing may require substantial disk space. Do not commit data or checkpoints. Use `--revision` to reproduce a specific dataset version and `--max-train-stories`/`--max-val-stories` for a small dry run in a different `--out` directory.
+The benchmark runs AdamW (rate 0.001, betas 0.9 and 0.95, decay 0.01), SGD (rate 0.1, no momentum or decay) and the fractional optimizer. The sweep uses five alpha values from 0.10 to 0.30 and four rho values from 0.2 to 0.5. Omit `--reuse` to run the entire grid independently. In the reported sweep the reused pair was (0.30, 0.5). The (0.10, 0.2) run resumed at six minutes after a restart.
 
-## Training
+Training includes sampling, warmup, CUDA graph capture and replay. Evaluation and checkpoint writes are outside the clock. Throughput depends on hardware and cache state. Each minute the scripts save `latest.pt` and `metrics.json`. Rerun the sweep in the same directory after interruption. It checks completed settings and resumes partial checkpoints. Use `--resume` for the benchmark. The report checks configurations and sampler states and can re-evaluate all 22 final models on CUDA.
 
-The default model has six pre-LN Transformer blocks, width 320, five attention heads, learned positions, tied embeddings and a 256-token context. Each update uses 32 windows sampled with replacement. At 50,000 updates this amounts to 409.6M training tokens. Parameters and gradients use FP32 with BF16 autocast for the forward pass.
-
-Start a 50,000-step run with the defaults. Checkpoints and metrics go to `runs/relative-polyak`.
+## Step-based training and tests
 
 ```powershell
-.\.venv\Scripts\python.exe train.py
+.\.venv\Scripts\python.exe train.py --alpha 0.25 --rho 0.4 --steps 50000 --out runs/train
+.\.venv\Scripts\python.exe train.py --alpha 0.25 --rho 0.4 --steps 60000 --out runs/train --resume
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-To match the seed and update count of the 10-minute experiment, use the command below. Elapsed time depends on the hardware and training loop.
-
-```powershell
-.\.venv\Scripts\python.exe train.py --steps 37972 --seed 22 --out runs/relative-37972
-```
-
-For a quick CPU check, run
+The step target is cumulative. The default model has six 320-wide blocks, five heads and a 256-token context. Each update uses 32 windows. For a small CPU check after preparing data, use
 
 ```powershell
 .\.venv\Scripts\python.exe train.py --device cpu --precision fp32 --layers 2 --heads 2 --width 32 --context 32 --batch 4 --steps 10 --eval-batches 2 --out runs/smoke
 ```
 
-## Resume and evaluation
+## Paper
 
-Repeat the original command with `--resume`. The step count is the total target. The trainer saves `latest.pt` atomically at evaluation and save intervals. It checks the optimizer settings and restores the model, sampler and RNG states. Only load trusted checkpoints. Use the same configuration and data when resuming. Target steps and logging or saving intervals can change.
-
-Each run writes `metrics.json` with cross-entropy, perplexity, accuracy and weight norm on fixed validation windows. Training diagnostics cover the interval since the last log, evaluation or checkpoint. Save stdout to retain every interval.
-
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-```
+Compile the source twice with pdfLaTeX. The local draft lists RamG and GPT Astra. The [arXiv source archive](output/pdf/arxiv-source.zip) defines `\arxivversion` to list RamG as author and disclose GPT Astra's contributions in the text, following [arXiv's guidance](https://github.com/arXiv/arxiv-docs/blob/develop/source/help/prep.md).

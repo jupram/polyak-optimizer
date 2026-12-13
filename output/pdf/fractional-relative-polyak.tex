@@ -1,31 +1,38 @@
-% Compile twice with pdflatex. The figure and bibliography are self-contained.
+% Standalone source. Run pdflatex twice. Define \arxivversion for the submission byline.
 \documentclass[11pt,letterpaper]{article}
-\usepackage[margin=1in,top=1.03in,bottom=1.02in,headheight=14pt,headsep=14pt]{geometry}
+\usepackage[left=0.95in,right=0.95in,top=1in,bottom=0.98in,headheight=16pt,headsep=16pt]{geometry}
 \usepackage[T1]{fontenc}
-\usepackage{lmodern,microtype}
-\usepackage{amsmath,amssymb,amsthm,booktabs,tikz}
-\definecolor{ink}{HTML}{15364B}
-\definecolor{teal}{HTML}{006C70}
-\definecolor{rust}{HTML}{AB4826}
+\usepackage{lmodern,microtype,amsmath,amssymb,booktabs,colortbl,pgfplots,caption}
+\pgfplotsset{compat=1.18}
+\definecolor{ink}{HTML}{17354C}
+\definecolor{teal}{HTML}{006D68}
+\definecolor{rust}{HTML}{B44923}
+\definecolor{blue}{HTML}{3D579E}
+\definecolor{muted}{HTML}{465F70}
+\ifdefined\arxivversion
+  \newcommand{\byline}{RamG}
+\else
+  \newcommand{\byline}{RamG and GPT Astra}
+\fi
 \usepackage[colorlinks=true,linkcolor=teal,citecolor=teal,urlcolor=teal,
-  pdftitle={Fractional Relative Polyak Steps with Weight-Dependent Scaling},
-  pdfauthor={RamG},pdfsubject={Optimization and machine learning}]{hyperref}
-\newcommand{\R}{\mathbb R}
+  pdftitle={Fractional Activation Polyak Steps for Language Model Training},
+  pdfauthor={\byline}]{hyperref}
+\captionsetup{hypcap=false,font=small,labelfont={bf,color=ink},skip=5pt}
 \newcommand{\T}{^{\mathsf T}}
 \newcommand{\eps}{\varepsilon}
 \newcommand{\norm}[1]{\lVert #1\rVert}
-\newcommand{\diag}{\operatorname{diag}}
-\newcommand{\Loss}{\mathcal L}
-\newtheorem{proposition}{Proposition}
-\newtheorem{theorem}{Theorem}
-\setlength{\parindent}{1.25em}
-\setlength{\parskip}{2pt}
-\setlength{\abovedisplayskip}{8pt plus 2pt minus 3pt}
-\setlength{\belowdisplayskip}{8pt plus 2pt minus 3pt}
+\newcommand{\topic}[1]{\par\medskip\noindent{\sffamily\bfseries\color{teal}#1}\par\nobreak}
+\newcommand{\heading}[1]{\section[#1]{\color{ink}#1}}
+\newcommand{\note}[1]{\par\medskip\noindent\begingroup\setlength{\fboxsep}{9pt}%
+\colorbox{teal!6}{\parbox{\dimexpr\linewidth-2\fboxsep\relax}{#1}}\endgroup\par}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlength{\abovedisplayskip}{6pt}
+\setlength{\belowdisplayskip}{6pt}
 \makeatletter
 \def\ps@paper{%
-  \def\@oddhead{\vbox{\hbox to\textwidth{\small\color{ink}\scshape
-      Fractional Relative Polyak Steps\hfil\normalfont\small RamG}\vskip4pt\hrule height .35pt}}%
+  \def\@oddhead{\vbox{\hbox to\textwidth{\sffamily\small\color{muted}
+      Fractional Activation Polyak\hfil\byline}\vskip5pt\hrule height .35pt}}%
   \let\@evenhead\@oddhead
   \def\@oddfoot{\hfil\small\thepage\hfil}\let\@evenfoot\@oddfoot}
 \makeatother
@@ -34,326 +41,426 @@
 \begin{document}
 \thispagestyle{plain}
 \begin{center}
-{\LARGE\bfseries\color{ink} Fractional Relative Polyak Steps\\[3pt]
-with Weight-Dependent Scaling\par}
-\vspace{10pt}
-{\large RamG\par}
+{\LARGE\bfseries\color{ink} Fractional Activation Polyak Steps\\[3pt]
+for Language Model Training\par}
+\vspace{6pt}
+{\large RamG\ifdefined\arxivversion\else\quad and\quad GPT Astra {\small (AI co-author)}\fi\par}
+{\small\color{muted} December 13, 2026}
 \end{center}
 
 \begin{abstract}
-A target decrease in a linearized loss fixes one scalar constraint on a parameter update.
-How should the coordinates share that decrease? We study a preconditioned Polyak
-step that measures displacement relative to a fractional power of the current
-weight magnitude. Minimizing this weighted distance yields a fourth-root scaling
-when the power is one half. We derive the share of the predicted decrease assigned
-to each coordinate and show how it changes with the power. For positive definite
-quadratics with minimum zero, we give a sharp one-step loss bound in terms of the
-preconditioned condition number. With a target of 20\%, the worst-case loss can
-increase by 5.5\% at condition number 100. A binary cross-entropy example exhibits
-a separate failure near a positive minimum, where the step can become unbounded
-even in one dimension.
+Two equal weight changes can have very different effects on the examples in a
+minibatch. We use the input activations of each linear layer to estimate that
+difference. Each column of its gradient is divided by a fractional power of the
+input's root mean square. One global Polyak step then targets a chosen reduction
+in the linearized loss. On an 8.79-million-parameter TinyStories model, the best
+of 20 settings ($\alpha=0.25$, $\rho=0.4$) reached 1.6359 validation nats per token after eight minutes of training.
+AdamW reached 1.6373 and plain SGD reached 1.7800. The selected method kept
+no optimizer history and AdamW kept 67.07 MiB. The small loss difference with
+AdamW comes from one seed and unequal tuning budgets.
 \end{abstract}
 
-\section{One target, many possible updates}
-Let $\Loss\colon\R^n\to[0,\infty)$ be a differentiable loss on a fixed minibatch.
-Write $L=\Loss(w)$ and $g=\nabla\Loss(w)$ at the current weights $w$.
-A step $s$ changes the linear approximation by $g\T s$. To remove a fraction
-$\alpha\in(0,1]$ of the current loss in this approximation, we require
-\begin{equation}\label{eq:target}
-       L+g\T s=(1-\alpha)L
-       \qquad\Longleftrightarrow\qquad g\T s=-\alpha L.
-\end{equation}
-For example, let $g=(1,1)\T$, $L=1$ and $\alpha=0.20$. Both $(-0.10,-0.10)\T$
-and $(-0.18,-0.02)\T$ meet the target. The first has the smallest Euclidean
-length. If the weights are $1$ and $0.02$, however, this step moves the second
-weight by five times its magnitude. A weighted distance lets us express how
-costly that motion should be.
+\heading{Which weight should move?}
+Imagine a layer with two inputs and a single output,
+$y=w_1x_1+w_2x_2$. Suppose the two weights are equal. On the current batch
+the first input has root mean square (RMS) 1 and the second has RMS 32.
+The two proposed moves have equal length in weight space. What would each
+one do to the output?
 
-For the fractional rule studied here, the step in each coordinate is
-\[
-  s_i=-\alpha L\,
-     \frac{(w_i^2+\eps)^{1/4}g_i}
-          {\sum_j(w_j^2+\eps)^{1/4}g_j^2}.
-\]
-The fourth root comes from the distance we choose. The sum in the denominator
-ensures that all coordinates together satisfy~\eqref{eq:target}.
-
-\paragraph{Relation to earlier work.}
-The classical Polyak step uses the gap to an optimal objective value
-\cite{polyak}. Stochastic Polyak steps apply the idea to sampled losses
-\cite{loizou}. Here we use zero as a reference value, which is a lower bound for
-cross-entropy and can lie strictly below the minibatch minimum.
-Preconditioned stochastic Polyak steps already admit a weighted projection
-derivation \cite{psps}. Parameter scaling gives an equivalent diagonal construction
-\cite{suh}. We specialize these constructions to a metric computed from the
-current weights alone.
-
-\paragraph{Scope.}
-We separate two questions. The metric determines how the coordinates share
-the linearized decrease. Curvature and the choice of reference value determine
-how informative that prediction is. Our results concern a single update on a
-fixed loss. They do not establish a training rate or select an optimal power.
-
-\clearpage
-\section{The minimum weighted displacement}
-For a power $p\in[0,2]$ and a smoothing constant $\eps>0$, define
-\begin{equation}\label{eq:metric}
-   r_i=\sqrt{w_i^2+\eps},\qquad a_i=r_i^p,\qquad
-   A=\diag(a_1,\ldots,a_n).
-\end{equation}
-We evaluate $A$ at $w$ and hold it fixed while choosing $s$. The problem is
-\begin{equation}\label{eq:problem}
-  \underset{s\in\R^n}{\operatorname{minimize}}\quad
-  \frac12 s\T A^{-1}s=\frac12\sum_{i=1}^n\frac{s_i^2}{r_i^p}
-  \qquad\text{subject to}\qquad g\T s=-\alpha L.
-\end{equation}
-At $p=0$ this is ordinary squared distance. At $p=2$ each term measures
-squared motion relative to the smoothed weight magnitude. Intermediate powers
-weaken the penalty on moving a small weight relative to a large one.
-
-\begin{proposition}[Weighted projection]\label{prop:step}
-If $g\ne0$, problem~\eqref{eq:problem} has the unique solution
-\begin{equation}\label{eq:update}
-  d=Ag,\qquad D=g\T d=\sum_i a_i g_i^2,\qquad
-  \eta=\frac{\alpha L}{D},\qquad s=-\eta d .
-\end{equation}
-The minimum objective value is $(\alpha L)^2/(2D)$.
-\end{proposition}
-\begin{proof}
-Every $a_i$ is positive, so $D>0$ and the objective is strictly convex.
-The Lagrangian is
-\[
-  \mathcal J(s,\lambda)=\tfrac12 s\T A^{-1}s+\lambda(g\T s+\alpha L).
-\]
-Stationarity gives $A^{-1}s+\lambda g=0$, hence $s=-\lambda Ag$.
-The constraint now reads $-\lambda D=-\alpha L$. Substituting the resulting
-multiplier gives~\eqref{eq:update} and the stated cost.
-\end{proof}
-
-\paragraph{Why the denominator is a dot product.}
-The directional derivative along $-d$ is $-g\T d$. A denominator of
-$\norm{d}^2$ would instead give a predicted decrease of
-$\alpha L(g\T d)/\norm{d}^2$, which generally differs from the target.
-Equivalently, writing $s=A^{1/2}u$ turns~\eqref{eq:problem} into the Euclidean
-projection in $u$ with gradient $A^{1/2}g$. Its squared norm is precisely $D$.
-
-\paragraph{The fourth root.}
-Setting $p=1/2$ gives $r_i^{1/2}=(w_i^2+\eps)^{1/4}$. With
-$\eps=10^{-6}$ and $\alpha=0.20$, the resulting fractional relative Polyak step is
-\begin{equation}\label{eq:fixed}
- \boxed{\displaystyle
-    d_i=(w_i^2+10^{-6})^{1/4}g_i,\qquad
-    w^+=w-\frac{0.20\,L}{\sum_i g_i d_i}\,d .}
-\end{equation}
-The exponent and the target fraction are design choices. The projection
-determines the update once those choices and $\eps$ are fixed.
-
-\paragraph{Boundary cases.}
-For $L=0$, the minimum-cost step is zero. If $g=0$ and $L>0$, the constraint
-is infeasible. The implementation skips a step when $D=0$. A zero weight
-can still move because its multiplier is $\eps^{1/4}>0$ in~\eqref{eq:fixed}.
-
-\clearpage
-\section{How the power distributes the decrease}
-For $L>0$ and $g\ne0$, define the contribution of coordinate $i$ as a fraction
-of the predicted decrease. Equation~\eqref{eq:update} gives
-\begin{equation}\label{eq:shares}
- q_i(p)=\frac{-g_i s_i}{\alpha L}
-       =\frac{r_i^p g_i^2}{\sum_j r_j^p g_j^2},
- \qquad q_i(p)\ge0,\qquad\sum_i q_i(p)=1 .
-\end{equation}
-For nonzero gradients, $q_i/q_j=(r_i/r_j)^p(g_i/g_j)^2$.
-A large weight can receive a small share if its gradient is small.
-Differentiating the quotient at fixed $w$ and $g$ yields
-\begin{equation}\label{eq:derivative}
- \frac{d q_i}{dp}=q_i\left(\log r_i-\sum_j q_j\log r_j\right).
-\end{equation}
-Thus an active coordinate gains share as $p$ increases exactly when $r_i$
-exceeds the current weighted geometric mean $\exp(\sum_j q_j\log r_j)$.
-
-\begin{figure}[ht]
-\centering
-\begin{tikzpicture}[x=5.15cm,y=3.12cm,font=\small]
-  \foreach \y/\lab in {0/0,0.25/25,0.5/50,0.75/75,1/100}{
-     \draw[black!14] (0,\y)--(2,\y);
-     \node[left] at (0,\y) {\lab};}
-  \foreach \x in {0,0.5,1,1.5,2}{
-     \draw[ink] (\x,0)--++(0,-.022) node[below] {\x};}
-  \draw[ink] (0,1)--(0,0)--(2,0);
-  \node[rotate=90] at (-.25,.5) {First weight's share (\%)};
-  \node at (1,-.24) {Power $p$};
-  \draw[black!48,densely dotted] (.5,0)--(.5,1);
-  \draw[teal,very thick] plot[domain=0:2,samples=81] (\x,{1/(1+exp(-3.910775*\x))});
-  \draw[rust,very thick,dashed] plot[domain=0:2,samples=81] (\x,{1/(1+16*exp(-3.910775*\x))});
-  \fill[teal] (.5,.87603) circle (2.2pt);
-  \fill[rust] (.5,.30635) circle (2.2pt);
-  \node[teal,above left,inner sep=2pt] at (.5,.87603) {$87.6\%$};
-  \node[rust,below right,fill=white,inner sep=1.5pt] at (.53,.292) {$30.6\%$};
-  \fill[white] (1.18,.15) rectangle (1.99,.55);
-  \draw[teal,very thick] (1.22,.45)--(1.39,.45);
-  \node[right] at (1.4,.45) {$|g_1|=|g_2|$};
-  \draw[rust,very thick,dashed] (1.22,.26)--(1.39,.26);
-  \node[right] at (1.4,.26) {$|g_1|=|g_2|/4$};
+\begin{center}
+\begin{tikzpicture}[font=\small\sffamily,x=1cm,y=1cm]
+\node[anchor=west,text=muted] at (0,1.05) {Single change};
+\node[anchor=west,text=muted] at (3.25,1.05) {RMS change in the layer output};
+\foreach \y/\i/\length/\val in {0.46/1/0.235/0.01,-0.12/2/7.52/0.32}{
+  \node[anchor=west] at (0,\y) {$\Delta w_{\i}=0.01$};
+  \fill[teal] (3.35,\y-0.13) rectangle ++(\length,0.26);
+  \node[anchor=west,text=ink] at (3.35+\length,\y) {\val};
+}
 \end{tikzpicture}
-\caption{Predicted decrease assigned to the larger weight for $w=(1,0.02)\T$
-and $\eps=10^{-6}$. At $p=1/2$, reducing $|g_1|$ by a factor of four
-shifts the larger share to the smaller weight.}
-\label{fig:share}
-\end{figure}
+\captionof{figure}{Holding the inputs fixed, changing the second weight moves the
+output 32 times as much. The input batch alone reveals this difference.}
+\end{center}
 
-\noindent
-For equal gradient magnitudes the step ratio is $(r_1/r_2)^p$.
-Table~\ref{tab:ratios} also compares relative motion, which divides each
-absolute step by the corresponding unsmoothed weight magnitude.
-\begin{table}[ht]
-\centering
-\caption{Two weights as in Figure~\ref{fig:share}, with $|g_1|=|g_2|>0$.
-The final column compares the smaller weight's relative motion to the larger's.}
-\label{tab:ratios}
-\smallskip
-\begin{tabular*}{.94\linewidth}{@{\extracolsep{\fill}}crrr@{}}
+A feature that is nearly zero on one batch may be large on the next.
+This suggests using the activations already passing through the model to steer
+the next change. The gradient tells us which changes would help the loss.
+The input scales tell us how much those changes could disturb each layer.
+
+Our earlier fractional relative rule multiplied $g_i$ by
+$(w_i^2+\eps)^{p/2}$. It would treat these two weights alike if their
+gradients were equal. Here we replace weight magnitude with a measurement of
+how the layer uses each feature. We penalize changes in the layer's outputs,
+so a large activation can stay large if that helps prediction.
+
+\note{\textbf{Two choices define the step.} How much of today's loss should
+the linear model predict we can remove? Call this fraction $\alpha$.
+How strongly should the observed input scales guide the direction?
+Call this exponent $\rho$.}
+\newpage
+
+\heading{From a target loss to a weight update}
+
+\topic{1. Choose a predicted decrease}
+Let $w$ collect the distinct model parameters, $L$ be the mean minibatch
+cross-entropy, $g=\nabla L(w)$ and $s$ a proposed change. The first-order
+approximation is $L(w+s)\approx L+g\T s$. Taking zero as a reference loss,
+we ask for a fraction $\alpha$ of the gap to zero.
+\begin{equation}
+                 g\T s=-\alpha L . \label{eq:constraint}
+\end{equation}
+For example, $L=2$ and $\alpha=0.25$ give a predicted decrease of $0.5$.
+Many changes can meet this one requirement. We need a way to choose among them.
+
+\topic{2. Measure the effect of changing one layer}
+Write the layer as $Y=XW\T$, with $N$ rows of token activations in $X$
+and one row of $W$ per output. Holding inputs and biases fixed gives
+$\Delta Y=X\Delta W\T$. Its mean squared output change is exactly
+\begin{equation}
+ \frac{1}{N}\norm{X\Delta W\T}_F^2
+ =\sum_i \Delta w_i\T \left(\frac{X\T X}{N}\right)\Delta w_i ,
+\end{equation}
+where $\Delta w_i$ is the transpose of row $i$ of $\Delta W$. This is a local
+calculation. When all layers move together, earlier layers also change $X$.
+
+\topic{3. Keep one number per feature and soften its effect}
+Dropping the off-diagonal terms ignores correlations between inputs. Add
+$\eps>0$ to protect rarely active features. Let $r_j$ be the damped RMS and
+$m_j$ be the cost we assign to moving a weight in column $j$.
+\begin{equation}
+ q_j=\frac{1}{N}\sum_{n=1}^N X_{nj}^2,\qquad
+ r_j=\sqrt{q_j+\eps},\qquad m_j=r_j^\rho=(q_j+\eps)^{\rho/2}.
+ \label{eq:rms}
+\end{equation}
+The damped diagonal approximation gives $\rho=2$. Choosing a smaller
+power is a modeling decision. It reduces the leverage of very small inputs.
+With $\rho=0$, every cost is one and we recover ordinary Polyak scaling.
+
+\topic{4. Find the least costly step}
+Let $M$ be diagonal with these costs repeated across output rows and unit costs
+for remaining parameters. Freeze $M$ for this batch. Minimize
+$\tfrac12 s\T M s$ subject to \eqref{eq:constraint}. Differentiating
+$\tfrac12s\T M s+\lambda(g\T s+\alpha L)$ gives $Ms+\lambda g=0$.
+Substitution into \eqref{eq:constraint} yields
+\begin{equation}
+ \boxed{\displaystyle
+ d=M^{-1}g,\qquad S=g\T d,\qquad
+ w^+=w-\frac{\alpha L}{S}\,d .}
+ \label{eq:update}
+\end{equation}
+Positive costs make the solution unique for $g\ne0$. If $g=0$, we skip the
+step. A positive predicted decrease is then impossible.
+\newpage
+
+\heading{What the optimizer computes}
+
+\topic{One pass through a minibatch}
+During the forward pass we accumulate the sum of squares and the number of
+rows for each input feature of each linear weight. If the layer is used several
+times, we pool all rows before dividing. Backpropagation gives a gradient $G$
+for the weight matrix $W$. Each column shares one denominator.
+\begin{equation}
+ D_{ij}=\frac{G_{ij}}{(q_j+\eps)^{\rho/2}},\qquad
+ S=\sum_{\text{tensors }k}\langle G_k,D_k\rangle_F,\qquad
+ W^+=W-\frac{\alpha L}{S}D .
+\end{equation}
+Here $\langle G,D\rangle_F$ is the sum of entrywise products. We set $D=G$
+for biases, normalization parameters and the position embedding. The token
+embedding doubles as the output projection. We use its projection inputs
+to scale the combined gradient and count that parameter once in $S$.
+
+\topic{A calculation by hand}
+Return to the two features in Figure~1. Let $g=(1,1)$, $L=2$ and
+$\alpha=0.25$. Ignore damping just for this example. At $\rho=0.4$ the
+costs are $(1,32^{0.4})=(1,4)$. Therefore $d=(1,1/4)$, $S=1.25$,
+and $\alpha L/S=0.4$.
+
+\begin{center}
+\small\renewcommand{\arraystretch}{1.15}
+\begin{tabular*}{0.94\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
 \toprule
-$p$ & $|s_1|/|s_2|$ & $q_1$ & $|s_2/w_2|\,/\,|s_1/w_1|$ \\
+Input scaling & $\Delta w_1$ & $\Delta w_2$ & Predicted drop\\
 \midrule
-$0$   & 1.00      & 50.00\% & 50.00 \\
-$1/2$ & 7.07      & 87.60\% & 7.08 \\
-$1$   & 49.94     & 98.04\% & 1.00 \\
-$2$   & 2,493.77  & 99.96\% & 0.02 \\
+None, $\rho=0$ & $-0.2500$ & $-0.2500$ & $0.50$\\
+\color{teal}Fractional, $\rho=0.4$ & $-0.4000$ & $-0.1000$ & $0.50$\\
+Inverse mean square, $\rho=2$ & $-0.4995$ & $-0.0005$ & $0.50$\\
 \bottomrule
 \end{tabular*}
-\end{table}
+\captionof{table}{The same first-order decrease can be split very differently.
+The fractional rule lets both weights participate while favoring the quieter input.}
+\end{center}
 
-\noindent
-For the opening example, $p=1/2$ gives $s\approx(-0.1752,-0.0248)\T$.
-The smaller weight still crosses zero. Fractional scaling softens the
-imbalance in relative motion without imposing a bound on that motion.
+In general, coordinate $i$ contributes the fraction
+$(g_i^2/M_{ii})/S$ of the predicted decrease. A strong gradient can outweigh
+a high activation cost. Multiplying all costs by the same positive constant
+cancels out of the step. Only their relative values matter.
 
-\clearpage
-\section{When does the actual loss decrease?}
-The linear prediction omits curvature. If $\nabla\Loss$ is $K$-Lipschitz on
-the step segment, integrating the directional derivative gives
-\begin{equation}\label{eq:smooth}
-  \Loss(w+s)\le (1-\alpha)L+
-       \frac{K\alpha^2 L^2}{2}\frac{\norm{Ag}^2}{(g\T Ag)^2}.
-\end{equation}
-Indeed, the remainder is $\int_0^1(\nabla\Loss(w+ts)-g)\T s\,dt$, at most
-$K\norm{s}^2/2$. For $L>0$ and $g\ne0$, strict descent follows whenever
-$K\alpha L\norm{Ag}^2<2(g\T Ag)^2$.
+\topic{How large is this effect in a trained model?}
+We ran the selected checkpoint in FP32 on the first 32 validation windows
+of 256 tokens. In each of the 25 linear layers we divided the 90th percentile
+of damped input RMS by the 10th. The median ratio across layers was 1.55.
+At $\rho=0.4$ this gives a cost ratio of 1.19, compared with 2.41 at
+$\rho=2$. On this batch the fractional rule made a modest adjustment.
 
-\subsection{A sharp quadratic bound}
-Consider $\Loss(w)=\tfrac12(w-w_\star)\T H(w-w_\star)$ with $H$ symmetric
-positive definite. At the current point let $B=A^{1/2}HA^{1/2}$ have smallest
-and largest eigenvalues $m$ and $M$. Write $\kappa=M/m$.
-\begin{theorem}\label{thm:ratio}
-At $w\ne w_\star$, the update~\eqref{eq:update} satisfies
-\begin{equation}\label{eq:bounds}
-  (1-\alpha/2)^2 \ \le\ \frac{\Loss(w+s)}{L}\
-    \le\ 1-\alpha+\frac{\alpha^2}{16}\frac{(\kappa+1)^2}{\kappa}.
-\end{equation}
-Both bounds are attainable for every power in~\eqref{eq:metric}.
-\end{theorem}
-\begin{proof}
-Put $z=A^{1/2}g$. Then $2L=z\T B^{-1}z$, $D=z\T z$ and $d\T H d=z\T Bz$.
-The quadratic expansion is exact, so
+\topic{When the prediction fails}
+The linear model ignores curvature. Zero is a convenient reference for
+cross-entropy, yet conflicting labels can make it unattainable. For a single
+logit $x$ with equally many positive and negative labels, the mean loss is
+$\ell(x)=\log(2\cosh(x/2))$. Its minimum is $\log 2$. All positive scalar
+costs cancel in \eqref{eq:update}, so near zero, for $x\ne0$,
 \[
-  \frac{\Loss(w+s)}{L}
-   =1-\alpha+\frac{\alpha^2}{4}
-       \frac{(z\T Bz)(z\T B^{-1}z)}{(z\T z)^2}.
+ x^+=x-\alpha\frac{\ell(x)}{\ell'(x)}
+     =-\frac{4\alpha\log 2}{x}+O(x).
 \]
-Cauchy--Schwarz applied to $B^{1/2}z$ and $B^{-1/2}z$ bounds the quotient
-below by one. For the upper bound, use the Kantorovich inequality, which
-we derive here. Write $u$ and $v$ for the Rayleigh quotients of $B$ and $B^{-1}$
-at $z$. Each eigenvalue $\lambda\in[m,M]$ obeys
-$\lambda+mM/\lambda\le m+M$. Averaging in an orthonormal eigenbasis with
-weights $z_i^2/\norm{z}^2$ gives $u+mMv\le m+M$. Thus
-$4mMuv\le(u+mMv)^2\le(m+M)^2$.
+A tiny gradient can lead to an arbitrarily large step. Damping the feature
+scales alone cannot prevent this. The derivation guarantees a minimum cost
+for the linear constraint and gives no guarantee of actual loss reduction.
+\newpage
 
-A single eigendirection attains the lower bound. Equal squared components
-in the two extreme eigendirections attain the upper bound. For either choice
-one can fix $w$ and its $A$, choose $H=A^{-1/2}BA^{-1/2}$, and set
-$w_\star=w-H^{-1}A^{-1/2}z$ to realize the prescribed $z$.
-\end{proof}
+\heading{Eight minutes on TinyStories}
+We trained a causal Transformer on TinyStories~\cite{tiny} with 8,791,040
+parameters, six pre-normalized blocks, five heads, width 320, GELU feedforward
+width 1,280, learned positions and tied input and output weights. We used a
+4,096-token byte-level BPE vocabulary learned on training stories. Each update
+used 32 random windows of 256 tokens. All runs began with the same weights
+(seed 22) and the same stream of training windows (seed 7022).
 
-\paragraph{At a 20\% target.}
-For $\alpha=0.20$ the worst-case ratio is below one exactly when
-$\kappa<39+\sqrt{1520}\approx77.99$. At $\kappa=1$ the actual decrease is
-19\%. At $\kappa=100$ the upper bound is $1.055025$. For example, take
-$w=0$, $H=\diag(1,100)$ and $w_\star=(-1,-0.01)\T$. Then $A$ is a scalar
-multiple of the identity and $g=(1,1)\T$, attaining that upper bound for
-every $p$. The condition number here describes one step, since $A$ can change
-at the next iterate.
+We timed 480 seconds of training on one RTX 5090 with PyTorch 2.11.0,
+FP32 weights and gradients, BF16 autocast and TF32 disabled. The clock included
+sampling, warmup and CUDA graph capture. It excluded evaluation and checkpoint
+writes. Plain SGD used a constant rate of 0.1 with zero momentum and decay.
+AdamW~\cite{adamw} used a constant rate of 0.001, $\beta=(0.9,0.95)$ and
+weight decay 0.01. Both used fused updates.
 
-\paragraph{How the power changes conditioning.}
-Take $w=(1,0.02)\T$ as in Table~\ref{tab:ratios} and $H=\diag(1,50)$.
-Then $B=\diag(a_1,50a_2)$, so the condition numbers for $p=0,1/2,1,2$
-are approximately $50$, $7.08$, $1.001$ and $49.88$, respectively.
-Increasing the power first balances the two curvatures and then reverses
-their ordering. If $H=I$ instead, $p=0$ already gives perfect conditioning.
+\begin{center}
+\pgfplotsset{
+ trace/.style={width=.485\linewidth,height=4.85cm,axis lines=left,
+  axis line style={muted!70},tick style={muted!70},ymajorgrids,
+  grid style={ink!12},tick label style={font=\scriptsize\sffamily,text=muted},
+  title style={font=\small\sffamily\bfseries,text=ink},
+  xlabel={Training minutes},xlabel style={font=\footnotesize\sffamily,text=muted},
+  tick align=outside,enlarge x limits=.04,clip=false},
+ sgd/.style={rust,mark=triangle*,mark size=2pt,densely dotted,line width=1.1pt},
+ adam/.style={blue,mark=square*,mark size=1.6pt,dashed,line width=1.1pt},
+ frac/.style={teal,mark=*,mark size=1.75pt,line width=1.1pt}}
+\begin{tikzpicture}
+\begin{axis}[trace,title={Validation loss (nats/token)},xtick={1,...,8},ymin=1.58,ymax=2.76,
+ ytick={1.6,1.9,2.2,2.5,2.7},legend style={at={(.99,.99)},anchor=north east,
+ draw=none,font=\scriptsize\sffamily,fill=none,cells={anchor=west}}]
+\addplot[sgd] coordinates {(1,2.7091925) (2,2.1950200) (3,2.0198274) (4,1.9327631) (5,1.8657109) (6,1.8249246) (7,1.7949815) (8,1.7686756)};
+\addplot[adam] coordinates {(1,2.0022569) (2,1.8294200) (3,1.7541643) (4,1.7126087) (5,1.6834381) (6,1.6606525) (7,1.6432860) (8,1.6289301)};
+\addplot[frac] coordinates {(1,2.1609392) (2,1.8820431) (3,1.7748446) (4,1.7237574) (5,1.6871322) (6,1.6591930) (7,1.6385908) (8,1.6257321)};
+\legend{SGD,AdamW,Activation Polyak}
+\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[trace,title={Final four minutes (detail)},xtick={5,...,8},ymin=1.62,ymax=1.695,
+ ytick={1.62,1.64,1.66,1.68},yticklabel style={/pgf/number format/fixed,/pgf/number format/precision=2}]
+\addplot[adam] coordinates {(5,1.6834381) (6,1.6606525) (7,1.6432860) (8,1.6289301)};
+\addplot[frac] coordinates {(5,1.6871322) (6,1.6591930) (7,1.6385908) (8,1.6257321)};
+\end{axis}
+\end{tikzpicture}
+\captionof{figure}{Minute-by-minute cross-entropy on the same 262,144 sampled
+validation targets. AdamW led early. The selected Polyak run first edged ahead
+at minute six. SGD lies above the range of the detail panel.}
+\end{center}
 
-\clearpage
-\section{A positive minimum can invalidate the target}
-Even perfect conditioning cannot resolve an incorrect reference value.
-Consider a single logit $x$ shared by two binary examples with opposite labels.
-Their mean cross-entropy is
-\begin{equation}\label{eq:logit}
- \ell(x)=\tfrac12\big[\log(1+e^x)+\log(1+e^{-x})\big]
-    =\log(2\cosh(x/2)),\qquad \ell'(x)=\tfrac12\tanh(x/2).
-\end{equation}
-Its minimum is $\log 2$ at $x=0$. In one dimension the diagonal factor cancels
-from~\eqref{eq:update} for $x\ne0$, leaving
-\[
- x^+=x-\alpha\,\frac{\ell(x)}{\ell'(x)}
-     =-\frac{4\alpha\log 2}{x}+O(x)
-       \qquad (x\to0).
-\]
-The expansion follows from $\ell(x)=\log 2+x^2/8+O(x^4)$ and
-$\ell'(x)=x/4+O(x^3)$. As $x$ approaches the minimizer through nonzero
-values, the next loss diverges because $\ell(x^+)\ge |x^+|/2$.
-At exactly zero the skip rule leaves $x$ unchanged.
+\begin{center}
+\small\renewcommand{\arraystretch}{1.15}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Method & Updates & Tokens (M) & Loss & Perplexity & Accuracy\\
+\midrule
+SGD & 60,548 & 496.0 & 1.78003 & 5.9300 & 56.63\%\\
+AdamW & 59,960 & 491.2 & 1.63732 & 5.1414 & \textbf{59.11\%}\\
+\color{teal}Activation Polyak & 54,532 & 446.7 & \textbf{1.63595} & \textbf{5.1343} & 58.90\%\\
+\bottomrule
+\end{tabular*}
+\captionof{table}{Full validation after eight training minutes. We score all
+4,885,612 next-token targets once in order, using 256-token windows and a final
+short window. Perplexity is the exponential of mean loss.}
+\end{center}
 
-If the true minimum were known, replacing $L$ in the numerator by
-$\ell(x)-\log 2$ would instead yield $x^+=(1-\alpha/2)x+O(x^3)$.
-The example isolates the role of the reference value. Adjusting $\eps$
-alone cannot remove this singularity.
+\topic{What changes at equal token counts?}
+At 38,237 updates (313,237,504 tokens), full validation losses were
+1.87934 for SGD, 1.68787 for AdamW and 1.68322 for the selected Polyak run.
+Reaching that point took 303.1, 305.2 and 336.2 seconds respectively.
+At the eight-minute mark the selected run had processed 9.1\% fewer tokens
+than AdamW. AdamW also had higher final top-1 accuracy.
+\newpage
 
-\section{Implementation and implications}
-The reference implementation\footnote{%
-\href{https://github.com/jupram/polyak-optimizer/blob/2f9d8df666aee94bc9f5ab39f4f13d4e1b41062f/polyak.py}%
-{\texttt{jupram/polyak-optimizer}, \texttt{polyak.py}, revision \texttt{2f9d8df}.}}
-uses the mean minibatch loss and its gradient. It forms $d$ in temporary storage,
-sums $g_i d_i$ across all parameters with gradients, and applies one multiplier
-to every tensor. Shared parameters count once. The update takes $O(n)$ work
-and $O(n)$ temporary space with no persistent per-parameter history.
-Multiplying the loss and gradient by the same positive constant leaves
-the step unchanged, since the numerator $LAg$ and denominator $g\T Ag$
-both scale quadratically.
+\heading{Which settings worked?}
+We varied $\alpha$ from 10\% to 30\% in five-point increments and $\rho$ from
+0.2 to 0.5 in increments of 0.1, fixing $\eps=10^{-3}$. We ranked settings
+by full validation loss at 480 training seconds. One setting $(0.30,0.5)$
+came from the earlier benchmark under the same configuration. We resumed
+$(0.10,0.2)$ from a six-minute checkpoint after an interruption, restoring
+weights and sampling state and including the second warmup in its budget.
 
-The power $p$ determines the division of the predicted decrease.
-A practical evaluation should measure the realized fraction
-$[L-\Loss(w+s)]/L$ on the same minibatch, holding any model randomness fixed.
-Comparing this quantity across powers would test the effect of the metric.
-Validation loss would answer the separate question of generalization.
+\begin{center}
+\renewcommand{\arraystretch}{1.27}
+\setlength{\tabcolsep}{12pt}
+\begin{tabular}{crrrrr}
+\toprule
+$\alpha$ & $\rho=0.2$ & $\rho=0.3$ & $\rho=0.4$ & $\rho=0.5$ & Mean \\
+\midrule
+10\% & 1.87386 & 1.88467 & 1.88510 & 1.89320 & 1.88421 \\
+15\% & 1.75621 & 1.74483 & 1.74474 & 1.75467 & 1.75011 \\
+20\% & 1.68030 & 1.67426 & 1.66924 & 1.66785 & 1.67291 \\
+25\% & \cellcolor{teal!10}1.63968 & \cellcolor{teal!10}1.64494 & \cellcolor{teal}\color{white}\textbf{1.63595} & \cellcolor{teal!10}1.63969 & 1.64006 \\
+30\% & 1.67253 & 1.64559 & 1.64758 & 1.68045 & 1.66154 \\
+\bottomrule
+\end{tabular}
+\captionof{table}{All 20 runs in nats per token. Lower is better. The last
+column averages the four settings in each row. The four lowest losses occurred
+at the same target fraction.}
+\end{center}
+
+\topic{A hypothesis about the winning pair}
+At $\alpha=0.25$ even the weakest setting beat the best setting at any
+other tested $\alpha$, by just 0.00065. The same four settings led at
+38,237 updates. The average loss changed more across target fractions
+than it did across powers within any one row.
+
+One possible explanation is that a small target spends too many of the
+available updates making modest progress. A large target asks more of the
+linear approximation and may overshoot in high-curvature regions. At
+$\alpha=0.30$, moving from $\rho=0.3$ to $0.5$ raised loss by 0.03486.
+The same change at $\alpha=0.25$ lowered it by 0.00525. This reversal is a
+reason to tune the two settings together.
+
+The winning $\rho=0.4$ divides by the \emph{fifth root} of the damped mean
+square. It may reduce disruption from large inputs without giving quiet
+features too much influence. To test this, measure $(L(w)-L(w^+))/L(w)$ on
+the same minibatch and record how often it is negative. Compare these rates
+across powers, including $\rho=0$ as a control, and repeat across seeds.
+
+\topic{Why a new dataset may need a new pair}
+A different token distribution can change both the spread of input scales and
+the loss that remains even for a good predictor. The former changes column
+costs. The latter changes how aggressive the zero reference is near a solution.
+A useful transfer test would tune on one corpus, freeze the pair on a second
+corpus and compare against a fresh sweep there at the same token budget.
+
+\note{\textbf{Selection matters.} We used one seed and selected the best of
+20 settings on the same validation split we report. SGD and AdamW each
+had one setting. The 0.00137 advantage over AdamW is descriptive.
+A fair test of generalization needs equal tuning budgets, new seeds and an
+untouched evaluation split.}
+\newpage
+
+\heading{What memory does the optimizer save?}
+We count tensor bytes in the optimizer state of each saved checkpoint.
+This measures the cost of remembering past gradients and step counters. The parameter and
+gradient arrays are common to all three runs.
+
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[width=.92\linewidth,height=5.05cm,
+ xmin=-4,xmax=73, ymin=1.61,ymax=1.81,xtick={0,16,32,48,67.07},
+ xticklabels={0,16,32,48,67.07},ytick={1.64,1.70,1.78},
+ tick label style={font=\footnotesize\sffamily,text=muted},
+ label style={font=\small\sffamily,text=muted},
+ axis lines=left,axis line style={muted!70},tick style={muted!70},
+ ymajorgrids,grid style={ink!12},tick align=outside,
+ xlabel={Persistent optimizer tensor state (MiB)},ylabel={Validation loss},
+ every axis plot/.append style={only marks,mark size=2.8pt}]
+\addplot[rust,mark=triangle*] coordinates {(0,1.78003)};
+\addplot[blue,mark=square*] coordinates {(67.0706,1.63732)};
+\addplot[teal,mark=*] coordinates {(0,1.63595)};
+\node[anchor=west,text=rust,font=\small\sffamily] at (axis cs:1.4,1.78) {SGD \ 1.78003};
+\node[anchor=east,text=blue,font=\small\sffamily] at (axis cs:65.5,1.63732) {AdamW \ 1.63732};
+\node[anchor=west,text=teal,font=\small\sffamily] at (axis cs:1.4,1.63595) {Activation Polyak \ 1.63595};
+\end{axis}
+\end{tikzpicture}
+\captionof{figure}{Lower and farther left are better. Each point represents a
+single eight-minute run from Table~2. The two bottom points are nearly tied in loss.}
+\end{center}
+
+\topic{Counting the bytes}
+AdamW saved two FP32 values per parameter plus 76 scalar step counters.
+For $P=8{,}791{,}040$ parameters, this is $8P+304=70{,}328{,}624$ bytes
+(67.07 MiB). The checkpoints for plain SGD and activation Polyak contained
+zero bytes of optimizer history. The latter computes fresh statistics on every
+batch and discards them after the step.
+
+This implementation still needs working space. The 24 block projections and
+one output head use $6(3\cdot320+1280)+320=13{,}760$ FP32 activation
+statistics, or 53.75 KiB. The temporary direction uses another $4P$ bytes
+(33.54 MiB). Reductions, model activations and CUDA graph allocations also
+consume memory. We did not measure peak GPU memory.
+
+\topic{A limited Pareto result}
+A point is Pareto optimal within a set when no other point matches or improves
+both objectives and strictly improves at least one. For the two objectives
+in Figure~3, the selected run tied SGD on state and had lower loss. It had
+lower state and slightly lower loss than AdamW. Since it also had the lowest
+loss in the grid, it is nondominated among these measured configurations.
+
+If we add accuracy or throughput as an objective, AdamW offers a real
+trade-off. If we replace persistent state with peak GPU memory, the ranking
+is unknown. The useful finding is that a method with no gradient history
+reached roughly AdamW's loss within this training budget.
+\newpage
+
+\heading{Context and reproducibility}
+
+\topic{How this relates to previous work}
+Polyak's loss-gap step~\cite{polyak} and stochastic Polyak steps~\cite{loizou}
+motivate the target in \eqref{eq:constraint}. The denominator $g\T M^{-1}g$
+is a preconditioned Polyak denominator~\cite{psps}. Parameter scaling also
+provides a way to understand adaptive gradient methods~\cite{suh}.
+
+Using a layer's input statistics has precedent. K-FAC~\cite{kfac} uses
+activation and derivative statistics to approximate curvature. Benzing's
+FOOF~\cite{foof} uses a damped inverse input Gram matrix to fit changes in
+neuron values. Our experiment asks a narrower question. How well does a
+fractional power of the current batch's diagonal input statistics work with
+one global Polyak multiplier? The benchmarks here do not compare against
+those earlier preconditioners or establish priority for the individual ideas.
+
+\topic{Reproducing the comparison}
+The accompanying code trains on the official TinyStories training split
+(2,119,719 stories) with an end-of-story token between stories. Windows
+can cross story boundaries. The validation split contains 21,990 stories.
+The data manifest records the dataset revision
+(\texttt{f54c09fd2331} prefix), tokenizer hash and split hashes. Validation curves reuse the same sampled windows (seed 12345)
+to separate training progress from changes in the sample.
+
+Run \texttt{prepare.py} to build the cache, \texttt{benchmark.py} for the
+baselines and \texttt{sweep.py} for the grid. The script \texttt{report.py}
+checks the saved runs and exports the comparison, curves and sweep as CSV
+files. Its \texttt{--rescore} option recomputes each final validation loss from
+the saved weights. Training throughput depends on hardware and cache state.
+
+\topic{Contributions and AI disclosure}
+RamG proposed using input-conditioned changes in layer outputs to guide
+the step and directed the experiments. GPT Astra, the name used here for
+the AI coding assistant, wrote all the experimental code, ran the sweeps
+and baseline comparisons, analyzed the results and helped draft the paper.
 
 \begingroup
 \small
+\setlength{\parskip}{1pt}
 \begin{thebibliography}{9}
-\setlength{\itemsep}{3pt}
-\bibitem{polyak}
-B.~T. Polyak.
+\setlength{\itemsep}{2pt}
+\bibitem{polyak} B.~T. Polyak.
 \href{https://doi.org/10.1016/0041-5553(69)90061-5}{Minimization of unsmooth functionals}.
-\emph{USSR Computational Mathematics and Mathematical Physics}, 9(3), 14--29, 1969.
-\bibitem{loizou}
-N.~Loizou, S.~Vaswani, I.~H. Laradji, and S.~Lacoste-Julien.
+\emph{USSR Comput. Math. Math. Phys.}, 9(3), 14--29, 1969.
+\bibitem{loizou} N.~Loizou, S.~Vaswani, I.~H. Laradji and S.~Lacoste-Julien.
 \href{https://proceedings.mlr.press/v130/loizou21a.html}{Stochastic Polyak step-size for SGD: An adaptive learning rate for fast convergence}.
-\emph{AISTATS}, PMLR 130, 1306--1314, 2021.
-\bibitem{psps}
-F.~Abdukhakimov, C.~Xiang, D.~Kamzolov, and M.~Tak\'a\v{c}.
-Stochastic gradient descent with preconditioned Polyak step-size.
-\href{https://arxiv.org/abs/2310.02093}{arXiv:2310.02093}, 2023.
-\bibitem{suh}
-M.-K. Suh and S.-W. Seo.
-Interpreting adaptive gradient methods by parameter scaling for learning-rate-free optimization.
-\href{https://arxiv.org/abs/2401.03240}{arXiv:2401.03240}, 2024.
+AISTATS, 2021.
+\bibitem{psps} F.~Abdukhakimov, C.~Xiang, D.~Kamzolov and M.~Tak\'a\v{c}.
+\href{https://arxiv.org/abs/2310.02093}{Stochastic gradient descent with preconditioned Polyak step-size}. arXiv:2310.02093, 2023.
+\bibitem{suh} M.-K. Suh and S.-W. Seo.
+\href{https://arxiv.org/abs/2401.03240}{Interpreting adaptive gradient methods by parameter scaling for learning-rate-free optimization}. arXiv:2401.03240, 2024.
+\bibitem{kfac} J.~Martens and R.~Grosse.
+\href{https://proceedings.mlr.press/v37/martens15.html}{Optimizing neural networks with Kronecker-factored approximate curvature}. ICML, 2015.
+\bibitem{foof} F.~Benzing.
+\href{https://proceedings.mlr.press/v162/benzing22a.html}{Gradient descent on neurons and its link to approximate second-order optimization}. ICML, 2022.
+\bibitem{tiny} R.~Eldan and Y.~Li.
+\href{https://arxiv.org/abs/2305.07759}{TinyStories: How small can language models be and still speak coherent English?} arXiv:2305.07759, 2023.
+\bibitem{adamw} I.~Loshchilov and F.~Hutter.
+\href{https://arxiv.org/abs/1711.05101}{Decoupled weight decay regularization}. ICLR, 2019.
 \end{thebibliography}
 \endgroup
 \end{document}

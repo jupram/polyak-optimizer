@@ -1,0 +1,20 @@
+{
+  "dataset": "roneneldan/TinyStories",
+  "revision": "f54c09fd23315a6f9c86f9dc80f725de7d8f9c64",
+  "vocab": 4096,
+  "eos": 1,
+  "dtype": "<u2",
+  "tokenizer_sha256": "5c63f0424cfcec9050bb9d8ce47a079928041a78f98f016c8916ac6ddda73ea8",
+  "splits": {
+    "train": {
+      "tokens": 486032767,
+      "stories": 2119719,
+      "sha256": "6be04eff0ded4280f82aae5086eb5a53977593c0415a9edcc0629f543385b2d1"
+    },
+    "validation": {
+      "tokens": 4885613,
+      "stories": 21990,
+      "sha256": "5fb6a3bc17aad88382fc8bbc632578dbe574f08b10662f83789e88f13c771d49"
+    }
+  }
+}
