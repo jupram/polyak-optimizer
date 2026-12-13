@@ -29,13 +29,39 @@ def _inputs(group, loss):
     return ps, gs, loss.detach().float()
 
 
-def _update(ps, gs, ds, loss, alpha):
-    # A zero gradient cannot produce a decrease. Keep every positive dot intact.
-    dot = torch.stack([(g * d).sum() for g, d in zip(gs, ds)]).sum()
+def _column_squares(g):
+    # On CUDA a tall column reduction can allocate more scratch space than
+    # the matrix itself. Reduce views of 256 rows to one row per block first.
+    rows = 256
+    if not g.is_cuda or g.size(0) < 2 * rows:
+        return torch.linalg.vector_norm(g, dim=0).square_()
+    end = g.size(0) // rows * rows
+    blocks = g[:end].unflatten(0, (-1, rows))
+    squares = torch.linalg.vector_norm(blocks, dim=1).square_().sum(0)
+    if end < g.size(0):
+        squares.add_(torch.linalg.vector_norm(g[end:], dim=0).square_())
+    return squares
+
+
+def _update(ps, gs, costs, loss, alpha):
+    # First reduce G * (G / cost) by column. Validate the global step
+    # before overwriting any gradients.
+    terms = []
+    for g, cost in zip(gs, costs):
+        if cost is None:
+            terms.append(torch.linalg.vector_norm(g).square_())
+        else:
+            terms.append(_column_squares(g).div_(cost).sum())
+    dot = torch.stack(terms).sum()
     lr = torch.where(dot == 0, 0.0, alpha * loss.clamp_min(0) / dot)
     _check_finite([loss, dot, lr])
-    torch._foreach_mul_(ds, lr)
-    torch._foreach_sub_(ps, ds)
+
+    # Reuse each gradient buffer for the amount to subtract from its parameter.
+    for g, cost in zip(gs, costs):
+        if cost is not None:
+            g.div_(cost)
+    torch._foreach_mul_(gs, lr)
+    torch._foreach_sub_(ps, gs)
     return {"lr": lr}
 
 
@@ -45,9 +71,10 @@ class ActivationPolyak(torch.optim.Optimizer):
     For diagonal scaling the denominator is (mean(x**2) + eps)**(rho/2).
     Set rho=0 for plain Polyak or rho=2 for inverse mean-square scaling.
 
-    Call zero_grad before the training forward pass. Input statistics are
-    pooled across uses of a weight and discarded after each step. Call
-    close() to remove hooks before switching optimizers on the same model.
+    Call zero_grad before the training forward pass. Step consumes the
+    gradients, leaving the subtracted update in each .grad buffer. Input
+    statistics are pooled across uses of a weight and discarded after each
+    step. Call close() to remove hooks before switching optimizers on the same model.
     """
 
     def __init__(self, model, alpha=0.25, eps=1e-3, rho=0.4):
@@ -90,11 +117,11 @@ class ActivationPolyak(torch.optim.Optimizer):
         group = self.param_groups[0]
         rho = group["rho"]
         ps, gs, loss = _inputs(group, loss)
-        ds = []
-        for p, g in zip(ps, gs):
+        costs = []
+        for p in ps:
             if p not in self._linear:
                 # Biases, LayerNorm and standalone embeddings use the identity.
-                ds.append(g.clone())
+                costs.append(None)
                 continue
             if p not in self._moments:
                 raise RuntimeError("Missing linear inputs. Call zero_grad before the forward pass.")
@@ -103,6 +130,6 @@ class ActivationPolyak(torch.optim.Optimizer):
             moment.add_(group["eps"])
             if rho != 2:
                 moment.pow_(rho / 2)
-            ds.append(g / moment)
+            costs.append(moment)
         self._moments.clear()
-        return _update(ps, gs, ds, loss, group["alpha"])
+        return _update(ps, gs, costs, loss, group["alpha"])

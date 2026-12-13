@@ -38,6 +38,10 @@ optimizer.step(loss)
 
 Use dense FP32 parameters and gradients on one device. The hooks pool statistics across calls to linear layers within one step. For equal-size microbatches, average the losses and the gradients over the same microbatches.
 
+**Gradient-buffer reuse.** `step(loss)` first computes the global denominator by summing squared gradients down each column and dividing by the column cost. It then writes `eta * D` into each existing `.grad` buffer and subtracts it from the parameter. This saves a separate FP32 direction tensor for every weight. Inspect raw gradients before `step()` and call `zero_grad()` before the next training forward pass. Finish all microbatches before stepping.
+
+The measurements below predate buffer reuse. The new reduction order can change FP32 rounding, so training trajectories can differ even with the same seed.
+
 ## TinyStories results on three fresh seeds
 
 We froze both optimizers after the seed 22 sweep and tested seeds 23, 24 and 25. Within each pair the two runs shared the initial weights and training-window sequence. AdamW ran first for seeds 23 and 25. Fractional activation Polyak (alpha 0.25, rho 0.4) ran first for seed 24. All six final checkpoints were rescored on the same full validation split.
@@ -64,7 +68,7 @@ One RTX 5090, seed 22, 480 training seconds per run. Lower cross-entropy is bett
 | AdamW | 59,960 | 1.63732 | 1.68787 | **59.11%** | 67.07 MiB |
 | Fractional activation Polyak | 54,532 | **1.63595** | **1.68322** | 58.90% | 0 MiB |
 
-The selected run is Pareto optimal **among the measured settings for validation loss and persistent optimizer tensor bytes**. It stored as little history as SGD and had the lowest observed loss. AdamW trained faster and led on accuracy. The fractional method uses a temporary FP32 direction (33.54 MiB) and current input statistics (53.75 KiB). Peak GPU memory was not measured.
+The selected run is Pareto optimal **among the measured settings for validation loss and persistent optimizer tensor bytes**. It stored as little history as SGD and had the lowest observed loss. AdamW trained faster and led on accuracy. The implementation used in this sweep allocated a temporary FP32 direction (33.54 MiB) and current input statistics (53.75 KiB). Peak GPU memory was not measured in the sweep.
 
 All four settings with `alpha=0.25` ranked first through fourth by endpoint loss. We selected the winner on the same split used to report the scores. The 0.00137 loss gap to AdamW is small, with one seed and 20 settings against a single configuration per baseline. Independent seeds, equal tuning budgets and a held-out test are needed to establish an advantage.
 
