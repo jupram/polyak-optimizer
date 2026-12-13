@@ -49,18 +49,21 @@ for Language Model Training\par}
 \end{center}
 
 \begin{abstract}
-Two equal weight changes can have very different effects on the examples in a
-minibatch. We use the input activations of each linear layer to estimate that
-difference. Each column of its gradient is divided by a fractional power of the
-input's root mean square. One global Polyak step then targets a chosen reduction
-in the linearized loss. On an 8.79-million-parameter TinyStories model, the best
-of 20 settings ($\alpha=0.25$, $\rho=0.4$) reached 1.6359 validation nats per token after eight minutes of training.
-AdamW reached 1.6373 and plain SGD reached 1.7800. The selected method kept
-no optimizer history and AdamW kept 67.07 MiB. The small loss difference with
-AdamW comes from one seed and unequal tuning budgets.
+Fractional Activation Polyak (FAP) adapts a gradient step to the current
+minibatch without storing past gradients. It divides each column of a linear
+layer's gradient by a fractional power of the corresponding input's root
+mean square. One global step targets a fractional decrease in the linearized loss.
+We trained an 8.79-million-parameter Transformer on TinyStories, using one
+seed to select FAP settings and three other seeds to compare FAP with AdamW.
+After eight minutes, FAP averaged 1.64312 validation nats per token and
+AdamW averaged 1.63294. FAP stored no optimizer history, while AdamW stored
+67.07 MiB. Both therefore lie on the observed Pareto frontier for mean loss
+and persistent optimizer state. FAP had lower loss in one of the three pairs.
+In a separate single-seed comparison, the best tested target fraction at
+$\rho=0.4$ was 0.25 on TinyStories and 0.15 on a FineWeb-Edu subset.
 \end{abstract}
 
-\heading{Which weight should move?}
+\heading{Choosing between equally promising updates}
 Consider a layer with two inputs and a single output,
 $y=w_1x_1+w_2x_2$. On the current minibatch, the first input has root mean
 square (RMS) 1 and the second has RMS 32. How much would the output change
@@ -71,7 +74,7 @@ if we changed just one of the weights by $0.01$?
 \node[anchor=west,text=muted] at (0,1.05) {Single change};
 \node[anchor=west,text=muted] at (3.25,1.05) {RMS change in the layer output};
 \foreach \y/\i/\length/\val in {0.46/1/0.235/0.01,-0.12/2/7.52/0.32}{
-  \node[anchor=west] at (0,\y) {$\Delta w_{\i}=0.01$};
+  \node[anchor=west] at (0,\y) {$\Delta w_{\i}=-0.01$};
   \fill[teal] (3.35,\y-0.13) rectangle ++(\length,0.26);
   \node[anchor=west,text=ink] at (3.35+\length,\y) {\val};
 }
@@ -81,16 +84,15 @@ output 32 times as much. The input batch alone reveals this difference.}
 \end{center}
 
 Changing $w_j$ alone changes the output by $x_j\Delta w_j$ on each example.
-Now suppose the two weights have the same positive loss gradient. Decreasing
-either weight by $0.01$ gives the same predicted reduction in loss to first
-order. The two choices differ in how much they disturb the output, with RMS
-changes of $0.01$ for $w_1$ and $0.32$ for $w_2$.
+Suppose both loss derivatives are equal and positive. Decreasing either
+weight by $0.01$ then gives the same first-order decrease in loss.
+The gradient alone gives no reason to prefer one move. Figure~1 suggests
+a reason to favor the first. It changes the layer's output much less.
 
-This suggests a way to choose among updates that predict the same decrease
-in loss. We assign a higher cost to moving weights whose inputs have larger
-RMS values, then choose the least costly update. Because a feature can be
-nearly zero on one batch and large on the next, we compute these costs from
-the activations in each forward pass.
+FAP assigns a higher cost to moving weights attached to inputs with larger
+RMS values. Among updates with the same predicted decrease, it chooses the
+one with the lowest total cost. Each forward pass supplies the statistics
+for that choice. Once the step is complete, the optimizer can discard them.
 
 \note{\textbf{Two choices define the step.} The target fraction $\alpha$
 sets the predicted decrease as a share of the current minibatch loss.
@@ -98,13 +100,13 @@ The exponent $\rho$ controls how strongly input RMS affects the cost of
 moving each weight.}
 \newpage
 
-\heading{From a target loss to a weight update}
+\heading{Deriving the fractional activation step}
 
 \topic{1. Choose a predicted decrease}
 Let $w$ collect the distinct model parameters, $L$ be the mean minibatch
 cross-entropy, $g=\nabla L(w)$ and $s$ a proposed change. The first-order
-approximation is $L(w+s)\approx L+g\T s$. Taking zero as a reference loss,
-we ask for a fraction $\alpha$ of the gap to zero.
+approximation is $L(w+s)\approx L+g\T s$. With zero as the reference loss,
+we set the predicted loss to $(1-\alpha)L$. Equivalently, we require
 \begin{equation}
                  g\T s=-\alpha L . \label{eq:constraint}
 \end{equation}
@@ -114,7 +116,7 @@ Many changes can meet this one requirement. We need a way to choose among them.
 \topic{2. Measure the effect of changing one layer}
 Write the layer as $Y=XW\T$, with $N$ rows of token activations in $X$
 and one row of $W$ per output. Holding inputs and biases fixed gives
-$\Delta Y=X\Delta W\T$. Its mean squared output change is exactly
+$\Delta Y=X\Delta W\T$. The mean squared length of the output change per token is
 \begin{equation}
  \frac{1}{N}\norm{X\Delta W\T}_F^2
  =\sum_i \Delta w_i\T \left(\frac{X\T X}{N}\right)\Delta w_i ,
@@ -131,9 +133,10 @@ $m_j$ be the cost we assign to moving a weight in column $j$.
  r_j=\sqrt{q_j+\eps},\qquad m_j=r_j^\rho=(q_j+\eps)^{\rho/2}.
  \label{eq:rms}
 \end{equation}
-The damped diagonal approximation gives $\rho=2$. Choosing a smaller
-power is a modeling decision. It reduces the leverage of very small inputs.
-With $\rho=0$, every cost is one and we recover ordinary Polyak scaling.
+At $\rho=2$ these costs give the damped diagonal approximation. For
+$0<\rho<2$ we compress the ratios between costs, limiting the influence of
+small inputs. At $\rho=0$ all costs equal one and we recover the ordinary
+Polyak step with target fraction $\alpha$.
 
 \topic{4. Find the least costly step}
 Let $M$ be diagonal with these costs repeated across output rows and unit costs
@@ -151,9 +154,9 @@ Positive costs make the solution unique for $g\ne0$. If $g=0$, we skip the
 step. A positive predicted decrease is then impossible.
 \newpage
 
-\heading{What the optimizer computes}
+\heading{Computing the update on one minibatch}
 
-\topic{One pass through a minibatch}
+\topic{Column scaling and global normalization}
 During the forward pass we accumulate the sum of squares and the number of
 rows for each input feature of each linear weight. If the layer is used several
 times, we pool all rows before dividing. Backpropagation gives a gradient $G$
@@ -168,7 +171,7 @@ for biases, normalization parameters and the position embedding. The token
 embedding doubles as the output projection. We use its projection inputs
 to scale the combined gradient and count that parameter once in $S$.
 
-\topic{A calculation by hand}
+\topic{How two weights share the predicted decrease}
 Return to the two features in Figure~1. Let $g=(1,1)$, $L=2$ and
 $\alpha=0.25$. Ignore damping just for this example. At $\rho=0.4$ the
 costs are $(1,32^{0.4})=(1,4)$. Therefore $d=(1,1/4)$, $S=1.25$,
@@ -186,7 +189,7 @@ Inverse mean square, $\rho=2$ & $-0.4995$ & $-0.0005$ & $0.50$\\
 \bottomrule
 \end{tabular*}
 \captionof{table}{The same first-order decrease can be split very differently.
-The fractional rule lets both weights participate while favoring the quieter input.}
+At $\rho=0.4$ the first weight accounts for 80\% of the predicted decrease.}
 \end{center}
 
 In general, coordinate $i$ contributes the fraction
@@ -194,9 +197,9 @@ $(g_i^2/M_{ii})/S$ of the predicted decrease. A strong gradient can outweigh
 a high activation cost. Multiplying all costs by the same positive constant
 cancels out of the step. Only their relative values matter.
 
-\topic{How large is this effect in a trained model?}
-We ran the selected checkpoint in FP32 on the first 32 validation windows
-of 256 tokens. In each of the 25 linear layers we divided the 90th percentile
+\topic{Input scales in a trained model}
+We evaluated the FAP model selected on TinyStories seed 22 in FP32 on the first
+32 validation windows of 256 tokens. In each of 25 linear layers we divided the 90th percentile
 of damped input RMS by the 10th. The median ratio across layers was 1.55.
 At $\rho=0.4$ this gives a cost ratio of 1.19, compared with 2.41 at
 $\rho=2$. On this batch the fractional rule made a modest adjustment.
@@ -216,20 +219,181 @@ scales alone cannot prevent this. The derivation guarantees a minimum cost
 for the linear constraint and gives no guarantee of actual loss reduction.
 \newpage
 
-\heading{Eight minutes on TinyStories}
-We trained a causal Transformer on TinyStories~\cite{tiny} with 8,791,040
-parameters, six pre-normalized blocks, five heads, width 320, GELU feedforward
-width 1,280, learned positions and tied input and output weights. We used a
-4,096-token byte-level BPE vocabulary learned on training stories. Each update
-used 32 random windows of 256 tokens. All runs began with the same weights
-(seed 22) and the same stream of training windows (seed 7022).
+\heading{Paired comparisons on TinyStories}
+We used four random seeds for two purposes. On seed 22 we chose the FAP
+setting with the lowest validation loss among 20 candidates (Section~6).
+We then fixed $\alpha=0.25$, $\rho=0.4$ and $\eps=10^{-3}$ and compared
+FAP with AdamW~\cite{adamw} on seeds 23, 24 and 25. Only these three pairs
+enter the means below. All four seeds used the same validation split.
 
-We timed 480 seconds of training on one RTX 5090 with PyTorch 2.11.0,
-FP32 weights and gradients, BF16 autocast and TF32 disabled. The clock included
-sampling, warmup and CUDA graph capture. It excluded evaluation and checkpoint
-writes. Plain SGD used a constant rate of 0.1 with zero momentum and decay.
-AdamW~\cite{adamw} used a constant rate of 0.001, $\beta=(0.9,0.95)$ and
-weight decay 0.01. Both used fused updates.
+\topic{What each pair shares}
+We trained a causal Transformer with 8,791,040 parameters on
+TinyStories~\cite{tiny}. It has six pre-normalized blocks, five attention
+heads, width 320, GELU feedforward layers of width 1,280, learned positions
+and tied input and output weights. We trained a 4,096-token byte-level BPE
+vocabulary on the training stories.
+
+Within each pair the two models started with identical weights and drew
+the same sequence of batches, each with 32 windows of 256 tokens. AdamW
+used a constant learning rate of 0.001, $\beta=(0.9,0.95)$, weight decay
+0.01 and fused updates. AdamW ran first for seeds 23 and 25, FAP for seed 24.
+
+\topic{Two training budgets}
+We compared the models after eight minutes on one RTX 5090 and at a common
+checkpoint of 38,237 updates (313,237,504 tokens). Training time included
+sampling, warmup and CUDA graph capture. We paused the clock for evaluation
+and checkpoint writes. For both budgets we scored all 4,885,612 validation
+targets once in order, including the final short window.
+
+\begin{center}
+\small\renewcommand{\arraystretch}{1.2}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+& \multicolumn{3}{c}{Eight minutes} & \multicolumn{3}{c}{38,237 updates}\\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+Seed & FAP & AdamW & Difference & FAP & AdamW & Difference\\
+\midrule
+23 & \textbf{1.64248} & 1.65393 & $-0.01145$ & \textbf{1.68832} & 1.69660 & $-0.00829$\\
+24 & 1.63873 & \textbf{1.61063} & $+0.02810$ & 1.68567 & \textbf{1.64931} & $+0.03635$\\
+25 & 1.64815 & \textbf{1.63428} & $+0.01387$ & 1.68549 & \textbf{1.67878} & $+0.00671$\\
+\midrule
+\textbf{Mean} & 1.64312 & \textbf{1.63294} & $+0.01017$ & 1.68649 & \textbf{1.67490} & $+0.01159$\\
+Sample SD & 0.00474 & 0.02168 & 0.02003 & 0.00158 & 0.02388 & 0.02272\\
+\bottomrule
+\end{tabular*}
+\captionof{table}{Full TinyStories validation loss in nats per token. Differences
+use unrounded FAP loss minus AdamW loss. Negative values favor FAP. The last
+row gives the sample standard deviation across the three seeds.}
+\end{center}
+
+\topic{What changes when we match token counts?}
+AdamW processed 489.1 million tokens on average in eight minutes, compared
+with 449.5 million for FAP. Mean top-1 accuracy was 59.11\% for AdamW and
+58.76\% for FAP. At equal token counts, AdamW took 306.8 seconds on average
+and FAP took 335.5 seconds. AdamW retained its mean loss advantage even when
+the models saw the same training examples.
+
+\note{\textbf{The loss ranking varied by seed.} FAP had lower loss on seed 23
+and AdamW on seeds 24 and 25 at both budgets. The eight-minute mean difference
+of $+0.01017$ was about half the sample standard deviation of the paired
+differences. Three pairs leave considerable uncertainty about the mean gap.}
+\newpage
+
+\heading{The trade-off between loss and optimizer state}
+We compare validation loss after eight minutes with the space occupied by
+optimizer tensors that carry information between updates. Each optimizer
+used the same amount of persistent state on every seed. The variation in
+Figure~2 comes entirely from differences in loss.
+
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[width=.94\linewidth,height=6.3cm,
+ xmin=-7,xmax=74,ymin=1.605,ymax=1.660,
+ xtick={0,16,32,48,67.07},xticklabels={0,16,32,48,67.07},
+ ytick={1.61,1.62,1.63,1.64,1.65,1.66},
+ yticklabel style={/pgf/number format/fixed,/pgf/number format/precision=2},
+ tick label style={font=\footnotesize\sffamily,text=muted},
+ label style={font=\small\sffamily,text=muted},
+ axis lines=left,axis line style={muted!70},tick style={muted!70},
+ ymajorgrids,grid style={ink!12},tick align=outside,
+ xlabel={Persistent optimizer tensor state (MiB)},ylabel={Validation loss (nats/token)}]
+\addplot[teal,only marks,mark=o,mark size=2.6pt,line width=.9pt]
+ coordinates {(0,1.64248046) (0,1.63872623) (0,1.64814546)};
+\addplot[blue,only marks,mark=square,mark size=2.5pt,line width=.9pt]
+ coordinates {(67.0706,1.65392909) (67.0706,1.61062637) (67.0706,1.63427634)};
+\draw[teal,line width=1.8pt] (axis cs:1.2,1.64311738) -- (axis cs:4.3,1.64311738);
+\draw[blue,line width=1.8pt] (axis cs:62.7706,1.63294393) -- (axis cs:65.8706,1.63294393);
+\node[anchor=west,text=teal,font=\small\sffamily\bfseries] at (axis cs:4.5,1.64311738) {FAP mean \ 1.64312};
+\node[anchor=east,text=blue,font=\small\sffamily\bfseries] at (axis cs:62.57,1.63294393) {AdamW mean \ 1.63294};
+\foreach \seed/\faploss/\adamloss in {23/1.64248046/1.65392909,24/1.63872623/1.61062637,25/1.64814546/1.63427634}{
+  \edef\drawlabels{\noexpand\node[anchor=east,text=teal,font=\noexpand\scriptsize\noexpand\sffamily] at (axis cs:-.8,\faploss) {\seed};
+  \noexpand\node[anchor=west,text=blue,font=\noexpand\scriptsize\noexpand\sffamily] at (axis cs:67.87,\adamloss) {\seed};}
+  \drawlabels
+}
+\end{axis}
+\end{tikzpicture}
+\captionof{figure}{Eight-minute results on TinyStories. Numbers beside the
+symbols identify seeds. Short lines mark mean loss. Lower is better for loss
+and farther left is better for persistent optimizer state.}
+\end{center}
+
+\topic{Why both methods lie on the observed Pareto frontier}
+A method dominates another if it is at least as good on both objectives and
+strictly better on one. FAP used zero bytes of persistent tensor state. AdamW used
+67.07 MiB and achieved a mean loss lower by 0.01017 nats per token.
+Neither dominates the other. At equal token counts the same trade-off holds,
+with a mean loss difference of 0.01159 nats per token.
+
+On seed 23 alone, FAP achieved both lower loss and lower state. On seeds
+24 and 25 the two objectives favored different methods. We compare the
+means of the two fixed configurations because these are the only methods
+we evaluated on all three seeds. SGD appears only in the seed 22 comparison.
+
+\topic{What the memory measurement covers}
+We counted tensors in each checkpoint's optimizer state. AdamW stored two
+FP32 values per parameter and 76 scalar step counters. For $P=8{,}791{,}040$
+parameters this gives $8P+304=70{,}328{,}624$ bytes. FAP recomputes its
+input statistics from each batch.
+
+Both methods need model weights and gradients. FAP also used 13,760 FP32
+input statistics (53.75 KiB) and a temporary direction (33.54 MiB) on
+TinyStories. Activations, reductions and CUDA graphs also consume memory.
+We did not measure peak GPU memory, so the 67.07 MiB difference applies
+only to persistent optimizer state.
+
+\note{\textbf{Why seed 22 gives a different answer.} On the tuning seed,
+FAP matched SGD on state and achieved lower loss. It also used less state
+and achieved lower loss than AdamW. We excluded seed 22 from the means
+because its validation losses determined which of the 20 FAP settings
+we evaluated on the other three seeds.}
+\newpage
+
+\heading{Selecting the TinyStories configuration}
+On seed 22 we ranked 20 FAP configurations by eight-minute validation loss
+with $\eps=10^{-3}$. Each used the same initial weights and training windows.
+The $(0.10,0.2)$ run resumed from its six-minute checkpoint with weights
+and sampler state restored. Its second warmup counted toward the budget.
+
+\begin{center}
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{12pt}
+\begin{tabular}{crrrrr}
+\toprule
+$\alpha$ & $\rho=0.2$ & $\rho=0.3$ & $\rho=0.4$ & $\rho=0.5$ & Mean \\
+\midrule
+10\% & 1.87386 & 1.88467 & 1.88510 & 1.89320 & 1.88421 \\
+15\% & 1.75621 & 1.74483 & 1.74474 & 1.75467 & 1.75011 \\
+20\% & 1.68030 & 1.67426 & 1.66924 & 1.66785 & 1.67291 \\
+25\% & \cellcolor{teal!10}1.63968 & \cellcolor{teal!10}1.64494 & \cellcolor{teal}\color{white}\textbf{1.63595} & \cellcolor{teal!10}1.63969 & 1.64006 \\
+30\% & 1.67253 & 1.64559 & 1.64758 & 1.68045 & 1.66154 \\
+\bottomrule
+\end{tabular}
+\captionof{table}{Full validation loss on seed 22. Each row fixes the target
+fraction $\alpha$. The final column averages the four exponents $\rho$.}
+\end{center}
+
+All four settings at $\alpha=0.25$ outperformed every other target fraction,
+both at eight minutes and at 38,237 updates. The best pair was $(0.25,0.4)$.
+At this exponent FAP divides each gradient column by the fifth root of the
+damped mean square of its input.
+
+\topic{How selection affects the comparison}
+We used one configuration each for AdamW and plain SGD. SGD used a fused
+update with learning rate 0.1, zero momentum and zero weight decay.
+\begin{center}
+\small\renewcommand{\arraystretch}{1.15}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+Method & Updates & Tokens (M) & Loss & Perplexity & Accuracy & Matched loss\\
+\midrule
+SGD & 60,548 & 496.0 & 1.78003 & 5.9300 & 56.63\% & 1.87934\\
+AdamW & 59,960 & 491.2 & 1.63732 & 5.1414 & \textbf{59.11\%} & 1.68787\\
+\color{teal}FAP & 54,532 & 446.7 & \textbf{1.63595} & \textbf{5.1343} & 58.90\% & \textbf{1.68322}\\
+\bottomrule
+\end{tabular*}
+\captionof{table}{Seed 22 results after eight minutes, with loss at 38,237
+updates in the last column. FAP's eight-minute loss was 0.00137 below AdamW's.}
+\end{center}
 
 \begin{center}
 \pgfplotsset{
@@ -249,7 +413,7 @@ weight decay 0.01. Both used fused updates.
 \addplot[sgd] coordinates {(1,2.7091925) (2,2.1950200) (3,2.0198274) (4,1.9327631) (5,1.8657109) (6,1.8249246) (7,1.7949815) (8,1.7686756)};
 \addplot[adam] coordinates {(1,2.0022569) (2,1.8294200) (3,1.7541643) (4,1.7126087) (5,1.6834381) (6,1.6606525) (7,1.6432860) (8,1.6289301)};
 \addplot[frac] coordinates {(1,2.1609392) (2,1.8820431) (3,1.7748446) (4,1.7237574) (5,1.6871322) (6,1.6591930) (7,1.6385908) (8,1.6257321)};
-\legend{SGD,AdamW,Activation Polyak}
+\legend{SGD,AdamW,FAP}
 \end{axis}
 \end{tikzpicture}\hfill
 \begin{tikzpicture}
@@ -259,147 +423,147 @@ weight decay 0.01. Both used fused updates.
 \addplot[frac] coordinates {(5,1.6871322) (6,1.6591930) (7,1.6385908) (8,1.6257321)};
 \end{axis}
 \end{tikzpicture}
-\captionof{figure}{Minute-by-minute cross-entropy on the same 262,144 sampled
-validation targets. AdamW led early. The selected Polyak run first edged ahead
-at minute six. SGD lies above the range of the detail panel.}
+\captionof{figure}{Seed 22 learning curves on 262,144 fixed validation
+targets. FAP first passed AdamW at minute six on this sample. Table~4 uses
+the full validation stream.}
+\end{center}
+
+\newpage
+
+\heading{Does the target fraction transfer to FineWeb-Edu?}
+We tested the TinyStories choice $\alpha=0.25$ alongside 0.15 and 0.10 on a
+FineWeb-Edu subset~\cite{fineweb}, fixing $\rho=0.4$ and $\eps=10^{-3}$.
+We used the model, batch size, timing and AdamW settings from Section~4.
+This comparison uses only seed 22, with matched training windows.
+
+\begin{center}
+\pgfplotsset{alphasearch/.style={
+ width=.49\linewidth,height=5.1cm,axis lines=left,
+ axis line style={muted!70},tick style={muted!70},tick align=outside,
+ xmin=.08,xmax=.32,xtick={.10,.15,.20,.25,.30},
+ xticklabels={0.10,0.15,0.20,0.25,0.30},
+ xlabel={Target fraction $\alpha$},xlabel style={font=\small\sffamily,text=muted},
+ title style={font=\small\sffamily\bfseries,text=ink},
+ tick label style={font=\scriptsize\sffamily,text=muted},
+ ymajorgrids,grid style={ink!12},clip=false},
+ tested/.style={blue,mark=*,mark size=2.3pt,dashed,line width=.7pt},
+ selected/.style={teal,only marks,mark=*,mark size=3.7pt}}
+\begin{tikzpicture}
+\begin{axis}[alphasearch,title={TinyStories},ymin=1.59,ymax=1.91,
+ ytick={1.6,1.7,1.8,1.9}]
+\addplot[tested] coordinates {(.10,1.88510) (.15,1.74474) (.20,1.66924) (.25,1.63595) (.30,1.64758)};
+\addplot[selected] coordinates {(.25,1.63595)};
+\node[anchor=south,text=teal,font=\small\bfseries] at (axis cs:.25,1.656) {1.63595};
+\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[alphasearch,title={FineWeb-Edu},ymin=3.33,ymax=3.65,
+ ytick={3.35,3.45,3.55,3.65}]
+\addplot[tested] coordinates {(.10,3.43247) (.15,3.36976) (.25,3.61264)};
+\addplot[selected] coordinates {(.15,3.36976)};
+\node[anchor=west,text=teal,font=\small\bfseries] at (axis cs:.163,3.366) {3.36976};
+\end{axis}
+\end{tikzpicture}
+\captionof{figure}{Full validation loss in nats per token after eight minutes
+at $\rho=0.4$. Dots mark tested settings. Teal marks the lowest loss in each
+panel. Compare settings within a panel because each corpus has its own tokenizer.}
 \end{center}
 
 \begin{center}
 \small\renewcommand{\arraystretch}{1.15}
-\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
 \toprule
-Method & Updates & Tokens (M) & Loss & Perplexity & Accuracy\\
+& \multicolumn{3}{c}{After eight minutes} & At 38,237 updates\\
+\cmidrule(lr){2-4}\cmidrule(l){5-5}
+Method & Updates & Loss & Accuracy & Loss\\
 \midrule
-SGD & 60,548 & 496.0 & 1.78003 & 5.9300 & 56.63\%\\
-AdamW & 59,960 & 491.2 & 1.63732 & 5.1414 & \textbf{59.11\%}\\
-\color{teal}Activation Polyak & 54,532 & 446.7 & \textbf{1.63595} & \textbf{5.1343} & 58.90\%\\
+AdamW & 60,318 & 3.37173 & \textbf{36.36\%} & \textbf{3.43351}\\
+FAP, $\alpha=0.10$ & 54,928 & 3.43247 & 35.50\% & 3.51599\\
+\color{teal}FAP, $\alpha=0.15$ & 53,931 & \textbf{3.36976} & 36.24\% & 3.43456\\
+FAP, $\alpha=0.25$ & 54,917 & 3.61264 & 33.32\% & 3.76426\\
 \bottomrule
 \end{tabular*}
-\captionof{table}{Full validation after eight training minutes. We score all
-4,885,612 next-token targets once in order, using 256-token windows and a final
-short window. Perplexity is the exponential of mean loss.}
+\captionof{table}{FineWeb-Edu, seed 22. Each full score covers 5,000,482
+next-token targets. The matched update count represents 313,237,504 training tokens.}
 \end{center}
 
-\topic{What changes at equal token counts?}
-At 38,237 updates (313,237,504 tokens), full validation losses were
-1.87934 for SGD, 1.68787 for AdamW and 1.68322 for the selected Polyak run.
-Reaching that point took 303.1, 305.2 and 336.2 seconds respectively.
-At the eight-minute mark the selected run had processed 9.1\% fewer tokens
-than AdamW. AdamW also had higher final top-1 accuracy.
+\topic{The preferred target fraction changed with the corpus}
+Lowering $\alpha$ from 0.25 to 0.15 reduced eight-minute loss by 0.24288
+on FineWeb-Edu but raised it by 0.10879 on TinyStories. The same reversal
+occurred at equal tokens. Each corpus had its own tokenizer. On FineWeb-Edu
+we also reused gradient buffers for the FAP direction, changing the order of
+FP32 reductions. These differences prevent us from isolating the effect of
+the text alone.
+
+On FineWeb-Edu, FAP led AdamW by 0.00196 at eight minutes and trailed
+by 0.00106 at equal tokens. With one seed and three FAP settings against
+one AdamW setting, neither small gap establishes a general advantage.
+
+\topic{How we prepared the second corpus}
+We deduplicated exact text in the first shard of \texttt{sample-10BT}
+(\texttt{87f09149ef47}). We held out documents whose UTF-8 text had a SHA-256
+digest starting with byte 0, 1 or 2. We fit a 4,096-token BPE vocabulary on
+the first 50,000 training documents. The cache contains 500,001,553 training
+tokens and 5,000,483 validation tokens from 3,873 held-out documents.
 \newpage
 
-\heading{Which settings worked?}
-We evaluated all 20 combinations of five target fractions $\alpha$ and four
-exponents $\rho$ with $\eps=10^{-3}$. We ranked the settings by full
-validation loss after 480 seconds of training, with one run per setting.
-For $(\alpha,\rho)=(0.10,0.2)$, we restored the weights and sampling state
-from the six-minute checkpoint and counted the second warmup toward the
-same 480-second budget.
+\heading{Choosing a target fraction for a new corpus}
+The same fraction can imply different steps on two datasets. Equation~\eqref{eq:constraint}
+ties the predicted decrease to the loss on the current minibatch.
+Validation loss after training tells us how well that choice worked.
 
-\begin{center}
-\renewcommand{\arraystretch}{1.27}
-\setlength{\tabcolsep}{12pt}
-\begin{tabular}{crrrrr}
-\toprule
-$\alpha$ & $\rho=0.2$ & $\rho=0.3$ & $\rho=0.4$ & $\rho=0.5$ & Mean \\
-\midrule
-10\% & 1.87386 & 1.88467 & 1.88510 & 1.89320 & 1.88421 \\
-15\% & 1.75621 & 1.74483 & 1.74474 & 1.75467 & 1.75011 \\
-20\% & 1.68030 & 1.67426 & 1.66924 & 1.66785 & 1.67291 \\
-25\% & \cellcolor{teal!10}1.63968 & \cellcolor{teal!10}1.64494 & \cellcolor{teal}\color{white}\textbf{1.63595} & \cellcolor{teal!10}1.63969 & 1.64006 \\
-30\% & 1.67253 & 1.64559 & 1.64758 & 1.68045 & 1.66154 \\
-\bottomrule
-\end{tabular}
-\captionof{table}{All 20 runs in nats per token. Lower is better. The last
-column averages the four settings in each row. The four lowest losses occurred
-at the same target fraction.}
-\end{center}
+\topic{Why the same fraction can behave differently}
+For the same weights, batch and costs, doubling $\alpha$ doubles the step.
+Across batches, the gradient and the costs change too. From \eqref{eq:update},
+\[
+   \underbrace{-g^\mathsf{T}s}_{\text{predicted decrease}}=\alpha L,
+   \qquad
+   \underbrace{\norm{s}_2}_{\text{step length}}
+   =\alpha L\,\frac{\norm{d}_2}{g^\mathsf{T}d}
+   \qquad(g\ne 0).
+\]
+If a corpus has higher remaining training loss, the same fraction asks for
+a larger absolute decrease. The actual change also depends on curvature.
+A smaller fraction might make the linear approximation more reliable.
 
-\topic{A hypothesis about the winning pair}
-At $\alpha=0.25$ even the weakest setting beat the best setting at any
-other tested $\alpha$, by just 0.00065. The same four settings led at
-38,237 updates. The average loss changed more across target fractions
-than it did across powers within any one row.
+In the final minute of the selected runs, mean minibatch loss was 1.633
+on TinyStories and 3.394 on FineWeb-Edu. The mean predicted decreases were
+\[
+    0.25\times1.633\approx0.408,\qquad
+    0.15\times3.394\approx0.509
+    \quad\text{nats per token.}
+\]
+On FineWeb-Edu, retaining $\alpha=0.25$ gave a much larger target
+($0.25\times3.771\approx0.943$). These are predictions on training batches.
+The losses themselves depend on $\alpha$, so we cannot use these end-of-run
+products to infer a universal target in advance.
 
-One possible explanation is that a small target spends too many of the
-available updates making modest progress. A large target asks more of the
-linear approximation and may overshoot in high-curvature regions. At
-$\alpha=0.30$, moving from $\rho=0.3$ to $0.5$ raised loss by 0.03486.
-The same change at $\alpha=0.25$ lowered it by 0.00525. This reversal is a
-reason to tune the two settings together.
+\topic{A practical search for a new corpus}
+For future comparisons, fix a budget $B$, such as eight minutes per run.
+Let $V_B(a,j)$ be FAP's validation loss for fraction $a$ and tuning seed $j$.
+\begin{enumerate}
+\setlength{\itemsep}{3pt}\setlength{\parskip}{0pt}
+\item \textbf{Start with a small grid.} Fix $\rho=0.4$ and $\eps=10^{-3}$.
+Try $A=\{0.10,0.15,0.20,0.25\}$ with the same initial weights and training
+windows for each candidate within a seed. Keep a separate test split.
+\item \textbf{Rank by FAP's own validation loss.} For tuning seeds $J$, choose
+\[
+   \widehat{\alpha}=\arg\min_{a\in A}
+      \frac{1}{|J|}\sum_{j\in J} V_B(a,j).
+\]
+Use the intended budget for finalists. On FineWeb-Edu, 0.10 led 0.15 on
+the one-minute sample (4.22 versus 4.52), but 0.15 led at eight minutes.
+\item \textbf{Freeze and check.} Give AdamW the same total tuning budget
+and select its learning rate independently. Evaluate both frozen choices
+on fresh paired seeds and the untouched test split. Report both equal-time
+and equal-token results.
+\end{enumerate}
 
-The winning $\rho=0.4$ divides by the \emph{fifth root} of the damped mean
-square. It may reduce disruption from large inputs without giving quiet
-features too much influence. To test this, measure $(L(w)-L(w^+))/L(w)$ on
-the same minibatch and record how often it is negative. Compare these rates
-across powers, including $\rho=0$ as a control, and repeat across seeds.
-
-\topic{Why a new dataset may need a new pair}
-A different token distribution can change both the spread of input scales and
-the loss that remains even for a good predictor. The former changes column
-costs. The latter changes how aggressive the zero reference is near a solution.
-A useful transfer test would tune on one corpus, freeze the pair on a second
-corpus and compare against a fresh sweep there at the same token budget.
-
-\note{\textbf{Selection matters.} We used one seed and selected the best of
-20 settings on the same validation split we report. SGD and AdamW each
-had one setting. The 0.00137 advantage over AdamW is descriptive.
-A fair test of generalization needs equal tuning budgets, new seeds and an
-untouched evaluation split.}
-\newpage
-
-\heading{What memory does the optimizer save?}
-We count tensor bytes in the optimizer state of each saved checkpoint.
-This measures the cost of remembering past gradients and step counters. The parameter and
-gradient arrays are common to all three runs.
-
-\begin{center}
-\begin{tikzpicture}
-\begin{axis}[width=.92\linewidth,height=5.05cm,
- xmin=-4,xmax=73, ymin=1.61,ymax=1.81,xtick={0,16,32,48,67.07},
- xticklabels={0,16,32,48,67.07},ytick={1.64,1.70,1.78},
- tick label style={font=\footnotesize\sffamily,text=muted},
- label style={font=\small\sffamily,text=muted},
- axis lines=left,axis line style={muted!70},tick style={muted!70},
- ymajorgrids,grid style={ink!12},tick align=outside,
- xlabel={Persistent optimizer tensor state (MiB)},ylabel={Validation loss},
- every axis plot/.append style={only marks,mark size=2.8pt}]
-\addplot[rust,mark=triangle*] coordinates {(0,1.78003)};
-\addplot[blue,mark=square*] coordinates {(67.0706,1.63732)};
-\addplot[teal,mark=*] coordinates {(0,1.63595)};
-\node[anchor=west,text=rust,font=\small\sffamily] at (axis cs:1.4,1.78) {SGD \ 1.78003};
-\node[anchor=east,text=blue,font=\small\sffamily] at (axis cs:65.5,1.63732) {AdamW \ 1.63732};
-\node[anchor=west,text=teal,font=\small\sffamily] at (axis cs:1.4,1.63595) {Activation Polyak \ 1.63595};
-\end{axis}
-\end{tikzpicture}
-\captionof{figure}{Lower and farther left are better. Each point represents a
-single eight-minute run from Table~2. The two bottom points are nearly tied in loss.}
-\end{center}
-
-\topic{Counting the bytes}
-AdamW saved two FP32 values per parameter plus 76 scalar step counters.
-For $P=8{,}791{,}040$ parameters, this is $8P+304=70{,}328{,}624$ bytes
-(67.07 MiB). The checkpoints for plain SGD and activation Polyak contained
-zero bytes of optimizer history. The latter computes fresh statistics on every
-batch and discards them after the step.
-
-This implementation still needs working space. The 24 block projections and
-one output head use $6(3\cdot320+1280)+320=13{,}760$ FP32 activation
-statistics, or 53.75 KiB. The temporary direction uses another $4P$ bytes
-(33.54 MiB). Reductions, model activations and CUDA graph allocations also
-consume memory. We did not measure peak GPU memory.
-
-\topic{A limited Pareto result}
-A point is Pareto optimal within a set when no other point matches or improves
-both objectives and strictly improves at least one. For the two objectives
-in Figure~3, the selected run tied SGD on state and had lower loss. It had
-lower state and slightly lower loss than AdamW. Since it also had the lowest
-loss in the grid, it is nondominated among these measured configurations.
-
-If we add accuracy or throughput as an objective, AdamW offers a real
-trade-off. If we replace persistent state with peak GPU memory, the ranking
-is unknown. The useful finding is that a method with no gradient history
-reached roughly AdamW's loss within this training budget.
+\note{\textbf{What the experiments establish.} FAP can train this Transformer
+without keeping gradient history. On three paired TinyStories seeds, that
+saved 67.07 MiB of optimizer state at an average cost of 0.01017 nats per
+token after eight minutes. Whether the trade-off persists at larger scales
+or with equal tuning budgets remains open.}
 \newpage
 
 \heading{Context and reproducibility}
@@ -410,27 +574,27 @@ motivate the target in \eqref{eq:constraint}. The denominator $g\T M^{-1}g$
 is a preconditioned Polyak denominator~\cite{psps}. Parameter scaling also
 provides a way to understand adaptive gradient methods~\cite{suh}.
 
-Using a layer's input statistics has precedent. K-FAC~\cite{kfac} uses
+K-FAC~\cite{kfac} uses
 activation and derivative statistics to approximate curvature. Benzing's
 FOOF~\cite{foof} uses a damped inverse input Gram matrix to fit changes in
-neuron values. Our experiment asks a narrower question. How well does a
-fractional power of the current batch's diagonal input statistics work with
-one global Polyak multiplier? The benchmarks here do not compare against
-those earlier preconditioners or establish priority for the individual ideas.
+neuron values. FAP combines a fractional power of the current batch's
+diagonal input statistics with one global Polyak multiplier. Our comparisons
+cover AdamW and plain SGD. We did not benchmark K-FAC or FOOF.
 
 \topic{Reproducing the comparison}
-The accompanying code trains on the official TinyStories training split
-(2,119,719 stories) with an end-of-story token between stories. Windows
-can cross story boundaries. The validation split contains 21,990 stories.
-The data manifest records the dataset revision
-(\texttt{f54c09fd2331} prefix), tokenizer hash and split hashes. Validation curves reuse the same sampled windows (seed 12345)
-to separate training progress from changes in the sample.
+We used PyTorch 2.11.0 with FP32 weights and gradients, BF16 autocast and
+TF32 disabled. For model seed $j$, the training sampler used seed $j+7000$.
+Minute samples used seed 12345. On both corpora, windows could cross
+document boundaries marked by an end token. We rescored final weights on
+the full validation streams.
 
-Run \texttt{prepare.py} to build the cache, \texttt{benchmark.py} for the
-baselines and \texttt{sweep.py} for the grid. The script \texttt{report.py}
-checks the saved runs and exports the comparison, curves and sweep as CSV
-files. Its \texttt{--rescore} option recomputes each final validation loss from
-the saved weights. Training throughput depends on hardware and cache state.
+TinyStories (revision \texttt{f54c09fd2331}) contains 2,119,719 training
+and 21,990 validation stories. Run \texttt{prepare.py} to build its cache,
+\texttt{benchmark.py} and \texttt{sweep.py} for seed 22, and
+\texttt{report.py --rescore} to check the scores. Run
+\texttt{paired.py --seeds 23 24 25 --rescore} for Table~2. The current code
+reuses gradient buffers as in Section~7, so FP32 rounding can change the
+training trajectory relative to the reported TinyStories runs.
 
 \topic{Contributions and AI disclosure}
 RamG proposed using input-conditioned changes in layer outputs to guide
@@ -461,6 +625,9 @@ AISTATS, 2021.
 \href{https://arxiv.org/abs/2305.07759}{TinyStories: How small can language models be and still speak coherent English?} arXiv:2305.07759, 2023.
 \bibitem{adamw} I.~Loshchilov and F.~Hutter.
 \href{https://arxiv.org/abs/1711.05101}{Decoupled weight decay regularization}. ICLR, 2019.
+\bibitem{fineweb} G.~Penedo et al.
+\href{https://arxiv.org/abs/2406.17557}{The FineWeb datasets: Decanting the web for the finest text data at scale}.
+\href{https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu/tree/87f09149ef4734204d70ed1d046ddc9ca3f2b8f9/sample/10BT}{FineWeb-Edu data}, 2024.
 \end{thebibliography}
 \endgroup
 \end{document}
