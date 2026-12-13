@@ -61,11 +61,10 @@ AdamW comes from one seed and unequal tuning budgets.
 \end{abstract}
 
 \heading{Which weight should move?}
-Imagine a layer with two inputs and a single output,
-$y=w_1x_1+w_2x_2$. Suppose the two weights are equal. On the current batch
-the first input has root mean square (RMS) 1 and the second has RMS 32.
-The two proposed moves have equal length in weight space. What would each
-one do to the output?
+Consider a layer with two inputs and a single output,
+$y=w_1x_1+w_2x_2$. On the current minibatch, the first input has root mean
+square (RMS) 1 and the second has RMS 32. How much would the output change
+if we changed just one of the weights by $0.01$?
 
 \begin{center}
 \begin{tikzpicture}[font=\small\sffamily,x=1cm,y=1cm]
@@ -81,21 +80,22 @@ one do to the output?
 output 32 times as much. The input batch alone reveals this difference.}
 \end{center}
 
-A feature that is nearly zero on one batch may be large on the next.
-This suggests using the activations already passing through the model to steer
-the next change. The gradient tells us which changes would help the loss.
-The input scales tell us how much those changes could disturb each layer.
+Changing $w_j$ alone changes the output by $x_j\Delta w_j$ on each example.
+Now suppose the two weights have the same positive loss gradient. Decreasing
+either weight by $0.01$ gives the same predicted reduction in loss to first
+order. The two choices differ in how much they disturb the output, with RMS
+changes of $0.01$ for $w_1$ and $0.32$ for $w_2$.
 
-Our earlier fractional relative rule multiplied $g_i$ by
-$(w_i^2+\eps)^{p/2}$. It would treat these two weights alike if their
-gradients were equal. Here we replace weight magnitude with a measurement of
-how the layer uses each feature. We penalize changes in the layer's outputs,
-so a large activation can stay large if that helps prediction.
+This suggests a way to choose among updates that predict the same decrease
+in loss. We assign a higher cost to moving weights whose inputs have larger
+RMS values, then choose the least costly update. Because a feature can be
+nearly zero on one batch and large on the next, we compute these costs from
+the activations in each forward pass.
 
-\note{\textbf{Two choices define the step.} How much of today's loss should
-the linear model predict we can remove? Call this fraction $\alpha$.
-How strongly should the observed input scales guide the direction?
-Call this exponent $\rho$.}
+\note{\textbf{Two choices define the step.} The target fraction $\alpha$
+sets the predicted decrease as a share of the current minibatch loss.
+The exponent $\rho$ controls how strongly input RMS affects the cost of
+moving each weight.}
 \newpage
 
 \heading{From a target loss to a weight update}
@@ -289,12 +289,12 @@ than AdamW. AdamW also had higher final top-1 accuracy.
 \newpage
 
 \heading{Which settings worked?}
-We varied $\alpha$ from 10\% to 30\% in five-point increments and $\rho$ from
-0.2 to 0.5 in increments of 0.1, fixing $\eps=10^{-3}$. We ranked settings
-by full validation loss at 480 training seconds. One setting $(0.30,0.5)$
-came from the earlier benchmark under the same configuration. We resumed
-$(0.10,0.2)$ from a six-minute checkpoint after an interruption, restoring
-weights and sampling state and including the second warmup in its budget.
+We evaluated all 20 combinations of five target fractions $\alpha$ and four
+exponents $\rho$ with $\eps=10^{-3}$. We ranked the settings by full
+validation loss after 480 seconds of training, with one run per setting.
+For $(\alpha,\rho)=(0.10,0.2)$, we restored the weights and sampling state
+from the six-minute checkpoint and counted the second warmup toward the
+same 480-second budget.
 
 \begin{center}
 \renewcommand{\arraystretch}{1.27}
