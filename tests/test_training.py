@@ -11,10 +11,34 @@ import numpy as np
 import torch
 
 import train
-from benchmark import load_checkpoint
+from benchmark import MATCH_STEP, load_checkpoint
+from paired import METHODS, paired_rows
 
 
 class TestTraining(unittest.TestCase):
+    def test_paired_budgets_and_initial_state(self):
+        def row(step, seconds, ce):
+            return {
+                "step": step,
+                "train_seconds": seconds,
+                "tokens": step * 8192,
+                "full": {"ce": ce},
+            }
+
+        adam = [row(0, 0, 8.0), row(MATCH_STEP, 310, 1.7), row(60000, 480, 1.64)]
+        polyak = [row(0, 0, 8.0), row(MATCH_STEP, 335, 1.68), row(54000, 480, 1.65)]
+        trials = {METHODS[0]: adam, METHODS[1]: polyak}
+        rows = paired_rows(23, trials)
+        self.assertEqual([r["ce"] for r in rows if r["budget"] == "equal_time"], [1.64, 1.65])
+        self.assertEqual([r["ce"] for r in rows if r["budget"] == "equal_tokens"], [1.7, 1.68])
+        self.assertTrue(all(r["seed"] == 23 for r in rows))
+        polyak.pop(1)
+        with self.assertRaisesRegex(ValueError, "did not reach"):
+            paired_rows(23, trials)
+        polyak[0] = row(0, 0, 8.1)
+        with self.assertRaisesRegex(ValueError, "Initial validation mismatch"):
+            paired_rows(23, trials)
+
     def test_checkpoint_compatibility_and_mismatch(self):
         settings = {"alpha": 0.25, "rho": 0.4, "eps": 0.001}
         expected = {"settings": settings, "manifest": "original"}

@@ -91,12 +91,12 @@ def evaluate(model, data, full=False):
     return {"ce": ce, "accuracy": accuracy, "ppl": math.exp(ce) if ce < 700 else None, "targets": n}
 
 
-def configuration(name, settings, seconds, data):
+def configuration(name, settings, seconds, data, *, seed=SEED):
     return {
         "optimizer": name,
         "settings": settings,
         "seconds": seconds,
-        "seed": SEED,
+        "seed": seed,
         "context": CTX,
         "batch": BATCH,
         "width": 320,
@@ -130,11 +130,11 @@ def load_checkpoint(folder, cfg):
     return ck
 
 
-def run(name, root, seconds, data, *, settings=None, resume=False):
+def run(name, root, seconds, data, *, settings=None, resume=False, seed=SEED):
     out = root / name
     out.mkdir(parents=True, exist_ok=resume)
-    torch.manual_seed(SEED)
-    rng = np.random.default_rng(SEED + 7000)
+    torch.manual_seed(seed)
+    rng = np.random.default_rng(seed + 7000)
     model = LM(data.vocab, CTX, 320, 5, 6).cuda()
     if settings is None:
         settings = SETTINGS[name]
@@ -145,7 +145,7 @@ def run(name, root, seconds, data, *, settings=None, resume=False):
         opt = torch.optim.AdamW(model.parameters(), **settings)
     else:
         opt = torch.optim.SGD(model.parameters(), **settings)
-    cfg = configuration(name, settings, seconds, data)
+    cfg = configuration(name, settings, seconds, data, seed=seed)
     print(cfg, flush=True)
     if resume and (out / "latest.pt").exists():
         ck = load_checkpoint(out, cfg)
@@ -275,13 +275,16 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, default=Path("runs/comparison"))
     parser.add_argument("--resume", action="store_true", help="Continue from saved checkpoints")
     parser.add_argument("--seconds", type=int, default=480)
+    parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--optimizers", nargs="+", choices=list(SETTINGS), default=list(SETTINGS))
     args = parser.parse_args()
     if args.seconds < 1:
         parser.error("seconds must be positive")
+    if args.seed < 0:
+        parser.error("seed must be nonnegative")
     torch.set_float32_matmul_precision("highest")
     torch.backends.cudnn.allow_tf32 = False
     data = TinyStories(DATA)
     for name in args.optimizers:
-        run(name, args.out, args.seconds, data, resume=args.resume)
+        run(name, args.out, args.seconds, data, resume=args.resume, seed=args.seed)
         summarize(args.out)

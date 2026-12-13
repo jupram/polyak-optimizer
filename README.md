@@ -38,7 +38,23 @@ optimizer.step(loss)
 
 Use dense FP32 parameters and gradients on one device. The hooks pool statistics across calls to linear layers within one step. For equal-size microbatches, average the losses and the gradients over the same microbatches.
 
-## TinyStories results
+## TinyStories results on three fresh seeds
+
+We froze both optimizers after the seed 22 sweep and tested seeds 23, 24 and 25. Within each pair the two runs shared the initial weights and training-window sequence. AdamW ran first for seeds 23 and 25. Fractional activation Polyak (alpha 0.25, rho 0.4) ran first for seed 24. All six final checkpoints were rescored on the same full validation split.
+
+| Seed | AdamW at 480 s | Polyak at 480 s | AdamW at 38,237 steps | Polyak at 38,237 steps |
+|---|---:|---:|---:|---:|
+| 23 | 1.65393 | **1.64248** | 1.69660 | **1.68832** |
+| 24 | **1.61063** | 1.63873 | **1.64931** | 1.68567 |
+| 25 | **1.63428** | 1.64815 | **1.67878** | 1.68549 |
+| Mean loss | **1.63294** | 1.64312 | **1.67490** | 1.68649 |
+| Sample standard deviation | 0.02168 | 0.00474 | 0.02388 | 0.00158 |
+
+AdamW won two pairs at both budgets. At eight minutes the mean paired loss difference (Polyak minus AdamW) was +0.01017 nats/token with a sample standard deviation of 0.02003. AdamW averaged 59.11% accuracy and 489.1M tokens versus 58.76% and 449.5M tokens for Polyak. Polyak used zero optimizer history and showed less variation in this small sample. Three seeds on the same validation split leave substantial uncertainty about the ranking.
+
+The [paired results](results/paired-seeds.csv) include both budgets for all runs. To reproduce, prepare the cache as described below and run `python paired.py --seeds 23 24 25 --rescore` in the project environment. Rerunning resumes saved trials. Use `--report-only --rescore` to verify completed checkpoints without training.
+
+## Original TinyStories sweep on seed 22
 
 One RTX 5090, seed 22, 480 training seconds per run. Lower cross-entropy is better. Accuracy is top-1 token accuracy. All scores in this table use the 4,885,612 next-token targets in the full validation stream.
 

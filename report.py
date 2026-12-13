@@ -27,8 +27,8 @@ from model import LM
 from sweep import GRID, NAME, SECONDS, directory, result
 
 
-def verify(folder, name, settings, data, rescore):
-    cfg = configuration(name, settings, SECONDS, data)
+def verify(folder, name, settings, data, rescore, *, seed=SEED):
+    cfg = configuration(name, settings, SECONDS, data, seed=seed)
     ck = load_checkpoint(folder, cfg)
     hist = ck["history"]
     metrics = json.loads((folder / "metrics.json").read_text())
@@ -56,7 +56,7 @@ def verify(folder, name, settings, data, rescore):
     ):
         raise ValueError(f"Invalid history in {folder}")
     # Reproduce the exact sequence of random starts without loading any windows.
-    rng = np.random.default_rng(SEED + 7000)
+    rng = np.random.default_rng(seed + 7000)
     rng.integers(0, len(data.splits["train"]) - CTX, size=(hist[-1]["step"], BATCH))
     if rng.bit_generator.state != ck["data_rng"]:
         raise ValueError(f"Sampler state mismatch in {folder}")
